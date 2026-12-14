@@ -183,7 +183,98 @@ export ANDROID_HOME=/path/to/android-sdk
 jbindgen android --api-level 35 --output-dir android-bindings/ --pattern android.os.Build
 ```
 
-This will generate Rust bindings for all classes in the `android.app` package.
+This generates bindings for `android.os.Build` and its nested classes.
+
+### Android SDK Level Checks
+
+If you build against SDK 36 and support older devices, some APIs will be
+missing at runtime. For example, `SystemClock.uptimeNanos()` requires API
+35. On an API 34 device, the generated bindings skip the lookup for
+`uptimeNanos()` so you can still call `uptimeMillis()`. Calling the newer
+method returns `UnsupportedVersion`.
+
+#### Define the check in your app
+
+Add `android_system_properties` to your app's `Cargo.toml`.
+
+```toml
+[dependencies]
+android_system_properties = "0.1.7"
+```
+
+Put this function in `src/lib.rs` or `src/main.rs`. It reads the device's
+SDK level once, without calling back into the bindings during initialization.
+
+```rust
+fn sdk_at_least(sdk: u32, major: u32, minor: u32) -> bool {
+    use android_system_properties::AndroidSystemProperties;
+    use std::sync::LazyLock;
+
+    static DEVICE: LazyLock<Option<(u32, u32)>> = LazyLock::new(|| {
+        let props = AndroidSystemProperties::new();
+        let major = props.get("ro.build.version.sdk")?.parse().ok()?;
+        // Older Android releases only report a major version.
+        let minor = props
+            .get("ro.build.version.sdk_full")
+            .and_then(|v| v.split_once('.')?.1.parse().ok())
+            .unwrap_or(0);
+        Some((major, minor))
+    });
+
+    sdk == 0 && DEVICE.is_some_and(|level| level >= (major, minor))
+}
+```
+
+SDK ID `0` identifies the Android platform. For example, `sdk_at_least(0, 36, 1)`
+checks for Android API 36.1 or later. Nonzero IDs identify SDK extensions,
+with the required extension version in `major`. This example returns `false`
+for extensions, so it only uses APIs guaranteed by the platform.
+
+#### Generate bindings with Cargo
+
+Add `jbindgen` to your build dependencies. In `build.rs`, use
+`.android_api_check()` to name the function in your app.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+    jbindgen::Builder::new()
+        .input_android_sdk(36, vec!["android.os.SystemClock".into()])
+        .android_api_check("crate::sdk_at_least")
+        .generate()?
+        .write_to_file(out.join("sdk.rs"))?;
+    Ok(())
+}
+```
+
+Include the generated file alongside `sdk_at_least` in your crate root.
+
+```rust
+include!(concat!(env!("OUT_DIR"), "/sdk.rs"));
+```
+
+#### Generate bindings with the CLI
+
+To generate bindings ahead of time, pass the function path to `--api-check`.
+
+```bash
+jbindgen android --api-level 36 --pattern android.os.SystemClock \
+    --api-check crate::sdk_at_least --output-file src/sdk.rs
+```
+
+Use `include!("sdk.rs");` in your crate root for this version.
+
+Both approaches read `platforms/android-36/data/api-versions.xml` from the
+Android SDK. To supply a different history file, use
+`.android_api_versions(path)` or `--api-versions PATH`.
+
+### Custom Requirements
+
+For Java sources, class files or additional application constraints,
+use `.requires("Lcom/example/Feature;->run()V", "crate::enabled()")`.
+A class signature such as `Lcom/example/Feature;` guards the entire type.
+Repeated requirements are combined with logical AND. Expressions are
+trusted Rust code.
 
 ## Example
 

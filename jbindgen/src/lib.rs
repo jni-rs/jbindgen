@@ -49,12 +49,27 @@ pub struct BindingInfo {
     pub rust_type_name: String,
     /// The Rust API type name (e.g., "MyClassAPI")
     pub rust_api_type_name: String,
+    /// True when the class itself has a runtime requirement.
+    pub guarded: bool,
     /// The generated binding code
     pub code: String,
     /// The Java type name (e.g., "MyClass" or "MyClass$Inner")
     pub java_type_name: String,
     /// The Java package (e.g., "com.example")
     pub package: String,
+}
+
+impl BindingInfo {
+    fn write_init(&self, output: &mut String) {
+        let api = &self.rust_api_type_name;
+        if self.guarded {
+            output.push_str(&format!(
+                "    if {api}::is_available() {{ {api}::get(env, loader)?; }}\n"
+            ));
+        } else {
+            output.push_str(&format!("    let _ = {api}::get(env, loader)?;\n"));
+        }
+    }
 }
 
 /// A hierarchical module containing bindings
@@ -87,6 +102,7 @@ impl Module {
             self.bindings.push(BindingInfo {
                 rust_type_name: binding.rust_type_name,
                 rust_api_type_name: binding.rust_api_type_name,
+                guarded: binding.guarded,
                 code: binding.binding_code,
                 java_type_name: binding.java_type_name,
                 package: binding.package,
@@ -147,6 +163,7 @@ impl Bindings {
                 root.bindings.push(BindingInfo {
                     rust_type_name: binding.rust_type_name,
                     rust_api_type_name: binding.rust_api_type_name,
+                    guarded: binding.guarded,
                     code: binding.binding_code,
                     java_type_name: binding.java_type_name,
                     package: binding.package,
@@ -285,10 +302,7 @@ impl Bindings {
                 // Initialize default package bindings if any
                 if let Some(default_module) = self.root_modules.get("") {
                     for binding in &default_module.bindings {
-                        root_content.push_str(&format!(
-                            "    let _ = {}::get(env, loader)?;\n",
-                            binding.rust_api_type_name
-                        ));
+                        binding.write_init(&mut root_content);
                     }
                 }
 
@@ -356,10 +370,7 @@ impl Bindings {
 
         // Load all bindings in this module
         for binding in &module.bindings {
-            output.push_str(&format!(
-                "    let _ = {}::get(env, loader)?;\n",
-                binding.rust_api_type_name
-            ));
+            binding.write_init(&mut output);
         }
 
         // Initialize all child modules
@@ -539,10 +550,7 @@ impl Bindings {
                 // Initialize default package bindings if any
                 if let Some(bindings) = default_bindings {
                     for binding in bindings {
-                        output.push_str(&format!(
-                            "    let _ = {}::get(env, loader)?;\n",
-                            binding.rust_api_type_name
-                        ));
+                        binding.write_init(&mut output);
                     }
                 }
 
@@ -802,6 +810,9 @@ pub struct Builder {
     generate_native_interfaces: bool,
     generate_jni_init: bool,
     hidden_api_filter: android::HiddenApiFilter,
+    api_check: Option<String>,
+    api_versions: Option<PathBuf>,
+    requirements: HashMap<String, Vec<String>>,
     root_path: String,
     skip_signatures: Vec<String>,
     name_overrides: HashMap<String, String>,
@@ -828,6 +839,9 @@ impl Builder {
             generate_native_interfaces: true,
             generate_jni_init: true,
             hidden_api_filter: android::HiddenApiFilter::default(),
+            api_check: None,
+            api_versions: None,
+            requirements: HashMap::new(),
             root_path: String::from("crate"),
             skip_signatures: Vec::new(),
             name_overrides: HashMap::new(),
@@ -891,6 +905,31 @@ impl Builder {
             patterns,
             hiddenapi_flags_path: None,
         });
+        self
+    }
+
+    /// Require a Rust boolean expression for a class (`Lpkg/Type;`) or member
+    /// (e.g. `Lpkg/Type;->run()V`). Repeated requirements are ANDed. Expressions
+    /// are trusted Rust code and must be stable for the lifetime of the VM.
+    pub fn requires(mut self, signature: impl Into<String>, expr: impl Into<String>) -> Self {
+        self.requirements
+            .entry(signature.into())
+            .or_default()
+            .push(expr.into());
+        self
+    }
+
+    /// Generate runtime requirements from the selected Android SDK's API history.
+    /// The supplied Rust function must accept (SDK id, major, minor) and return
+    /// bool. ID 0 means the platform, other IDs refer to SDK extensions.
+    pub fn android_api_check(mut self, function: impl Into<String>) -> Self {
+        self.api_check = Some(function.into());
+        self
+    }
+
+    /// Override the platform's data/api-versions.xml for [Self::android_api_check].
+    pub fn android_api_versions(mut self, path: impl Into<PathBuf>) -> Self {
+        self.api_versions = Some(path.into());
         self
     }
 
@@ -1167,6 +1206,17 @@ impl Builder {
             .input
             .ok_or_else(|| Error::CodeGen("No input source specified".to_string()))?;
 
+        if self.api_versions.is_some() && self.api_check.is_none() {
+            return Err(Error::AndroidSdk(
+                "android_api_versions requires android_api_check".into(),
+            ));
+        }
+        if self.api_check.is_some() && !matches!(input, InputSource::AndroidSdk { .. }) {
+            return Err(Error::AndroidSdk(
+                "android_api_check requires Android SDK input".into(),
+            ));
+        }
+
         let options = BindgenOptions {
             public_type: self.public_type,
             rust_type_name: self.rust_type_name.clone(),
@@ -1177,6 +1227,7 @@ impl Builder {
             skip_signatures: self.skip_signatures.clone(),
             name_overrides: self.name_overrides.clone(),
             primitive_type_map: self.primitive_type_map.iter().cloned().collect(),
+            requirements: self.requirements,
         };
 
         let root_path = self.root_path.clone();
@@ -1246,7 +1297,9 @@ impl Builder {
                     &patterns,
                     hiddenapi_flags_path.as_deref(),
                     &self.hidden_api_filter,
-                    &android_options,
+                    self.api_check.as_deref(),
+                    self.api_versions.as_deref(),
+                    android_options,
                     type_map.clone(),
                 )?;
                 Ok(Bindings::new(

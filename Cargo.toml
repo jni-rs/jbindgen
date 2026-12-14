@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/jni-rs/jbindgen"
 
 [workspace.dependencies]
-jni = { version = "0.22.4", features = ["invocation"] }
+jni = { version = "0.22.5", features = ["invocation"] }
 jni-sys = "0.4.1"
 javac = "0.1.1"
 

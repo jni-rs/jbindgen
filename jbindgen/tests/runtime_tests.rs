@@ -95,7 +95,7 @@ edition = "2021"
 [workspace]
 
 [dependencies]
-jni = {{ version = "0.22", features = ["invocation"] }}
+jni = {{ version = "0.22.5", features = ["invocation"] }}
 
 [lib]
 name = "test_bindings"
@@ -104,9 +104,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "test_runner"
 path = "src/main.rs"
-
-[patch.crates-io]
-jni = {{ git = "https://github.com/jni-rs/jni-rs", branch = "release-0.22" }}
 "#,
         test_name.replace('-', "_")
     );
