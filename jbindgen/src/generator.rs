@@ -29,6 +29,8 @@ pub struct ModuleBinding {
     pub rust_type_name: String,
     /// The Rust API type name (e.g., "MyClassAPI")
     pub rust_api_type_name: String,
+    /// Whether the API type has a class-level runtime predicate.
+    pub guarded: bool,
     /// The Java type name (e.g., "MyClass" or "MyClass$Inner")
     pub java_type_name: String,
 }
@@ -184,6 +186,8 @@ pub struct BindgenOptions {
     pub name_overrides: HashMap<String, String>,
     /// Unsafe primitive type mappings (RustType => javaPrimitive)
     pub primitive_type_map: HashMap<String, String>,
+    /// Runtime predicates keyed by class or member DEX signature.
+    pub requirements: HashMap<String, Vec<String>>,
 }
 
 impl Default for BindgenOptions {
@@ -198,6 +202,7 @@ impl Default for BindgenOptions {
             skip_signatures: Vec::new(),
             name_overrides: HashMap::new(),
             primitive_type_map: HashMap::new(),
+            requirements: HashMap::new(),
         }
     }
 }
@@ -404,6 +409,14 @@ fn format_javadoc_as_rustdoc(javadoc: &str) -> String {
     output
 }
 
+fn write_requirements(out: &mut String, options: &BindgenOptions, key: &str, indent: &str) {
+    if let Some(predicates) = options.requirements.get(key) {
+        for predicate in predicates {
+            out.push_str(&format!("{indent}#[jni(requires = {predicate:?})]\n"));
+        }
+    }
+}
+
 /// Generate Rust bindings code from ClassInfo with type mappings
 pub fn generate_with_type_map(
     class_info: &ClassInfo,
@@ -461,6 +474,8 @@ pub fn generate_with_type_map(
         }
     }
 
+    let class_key = format!("L{};", class_info.class_name.replace('.', "/"));
+    write_requirements(&mut header_buffer, options, &class_key, "    ");
     header_buffer.push_str(&format!("    {}{} => \"{}\",\n", vis, rust_name, java_type));
 
     // Buffer for constructors, methods, fields, etc.
@@ -508,6 +523,7 @@ pub fn generate_with_type_map(
                 // 2. options.name_overrides (manual overrides)
                 // 3. generated name
                 let dex_sig = generate_dex_signature(&class_info.class_name, ctor);
+                write_requirements(&mut body_buffer, options, &dex_sig, "        ");
 
                 let ctor_name = if let Some(override_name) = &ctor.rust_name_override {
                     override_name.as_str()
@@ -573,6 +589,7 @@ pub fn generate_with_type_map(
             for field in &fields_to_emit {
                 // Check if there's a name override for this field
                 let dex_sig = generate_field_dex_signature(&class_info.class_name, field);
+                write_requirements(&mut body_buffer, options, &dex_sig, "        ");
                 let overridden_name = options.name_overrides.get(&dex_sig);
 
                 let (mut rust_name, mut is_reversible) =
@@ -738,6 +755,7 @@ pub fn generate_with_type_map(
 
                 // Check if there's a name override for this method
                 let dex_sig = generate_dex_signature(&class_info.class_name, method);
+                write_requirements(&mut body_buffer, options, &dex_sig, "        ");
                 let overridden_name = options.name_overrides.get(&dex_sig);
 
                 // Determine rust name and reversibility
@@ -873,6 +891,7 @@ pub fn generate_with_type_map(
 
                     // Check if there's a name override for this method
                     let dex_sig = generate_dex_signature(&class_info.class_name, method);
+                    write_requirements(&mut body_buffer, options, &dex_sig, "        ");
                     let overridden_name = options.name_overrides.get(&dex_sig);
 
                     // Determine rust name and reversibility
@@ -1041,6 +1060,7 @@ pub fn generate_with_type_map(
         binding_code: output,
         rust_type_name: rust_name,
         rust_api_type_name,
+        guarded: options.requirements.contains_key(&class_key),
         java_type_name: class_info
             .class_name
             .split('/')
@@ -1114,7 +1134,7 @@ fn type_to_dex_signature(type_info: &crate::parser_types::TypeInfo) -> String {
 
 /// Generate a DEX signature for a method
 /// Format: L<class_path>;-><method_name>(<params>)<return_type>
-fn generate_dex_signature(class_name: &str, method: &MethodInfo) -> String {
+pub(crate) fn generate_dex_signature(class_name: &str, method: &MethodInfo) -> String {
     let mut sig = String::new();
 
     // Add class name in DEX format
@@ -1140,7 +1160,7 @@ fn generate_dex_signature(class_name: &str, method: &MethodInfo) -> String {
 
 /// Generate a DEX signature for a field
 /// Format: L<class_path>;-><field_name>:<type>
-fn generate_field_dex_signature(
+pub(crate) fn generate_field_dex_signature(
     class_name: &str,
     field: &crate::parser_types::FieldInfo,
 ) -> String {

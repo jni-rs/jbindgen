@@ -88,6 +88,7 @@
 //! ```
 
 use crate::android_sdk::AndroidSdk;
+use crate::api_versions::{ApiLevel, ApiVersions, Availability};
 use crate::cafebabe_parser;
 use crate::error::Result;
 use crate::generator::{self, BindgenOptions, ModuleBinding, TypeMap};
@@ -118,12 +119,15 @@ pub struct HiddenApiFilter {
 /// * `hiddenapi_filter` - Filter configuration for hidden API filtering (only used if hiddenapi_flags_path is Some)
 /// * `options` - Binding generation options
 /// * `extra_type_map` - Additional type mappings
+#[allow(clippy::too_many_arguments)]
 pub fn generate_android_bindings(
     api_level: u32,
     patterns: &[String],
     hiddenapi_flags_path: Option<&Path>,
     hiddenapi_filter: &HiddenApiFilter,
-    options: &BindgenOptions,
+    api_check: Option<&str>,
+    api_versions: Option<&Path>,
+    mut options: BindgenOptions,
     extra_type_map: Vec<(String, String)>,
 ) -> Result<Vec<ModuleBinding>> {
     let sdk = AndroidSdk::from_env(api_level)?;
@@ -146,14 +150,20 @@ pub fn generate_android_bindings(
         filtered_classes = filter_hidden_apis(filtered_classes, &hidden_apis)?;
     }
 
+    if let Some(check) = api_check {
+        let default_path = sdk.api_versions_path();
+        let versions = ApiVersions::from_file(api_versions.unwrap_or(&default_path))?;
+        apply_api_versions(&mut filtered_classes, &versions, check, &mut options);
+    }
+
     // Generate bindings from filtered classes
-    let mut type_map = TypeMap::from_classes(filtered_classes.iter(), options);
+    let mut type_map = TypeMap::from_classes(filtered_classes.iter(), &options);
     type_map.merge(extra_type_map);
 
     let mut results = Vec::new();
     for class_info in filtered_classes {
         let class_name = class_info.class_name.clone();
-        match generator::generate_with_type_map(&class_info, options, &type_map) {
+        match generator::generate_with_type_map(&class_info, &options, &type_map) {
             Ok(binding) => {
                 results.push(binding);
             }
@@ -167,6 +177,107 @@ pub fn generate_android_bindings(
     }
 
     Ok(results)
+}
+
+// The SDK history is a public API allowlist. An unknown entry must not
+// become an unconditional JNI lookup, even if a stub jar contains it.
+fn apply_api_versions(
+    classes: &mut Vec<ClassInfo>,
+    versions: &ApiVersions,
+    check: &str,
+    options: &mut BindgenOptions,
+) {
+    classes.retain_mut(|class| {
+        let name = class.class_name.replace('.', "/");
+        let Some(info) = versions.class(&name) else {
+            log::warn!("No SDK history for {name}, omitting class");
+            return false;
+        };
+        let class_check = requirement(&info.availability, check);
+        options
+            .requirements
+            .entry(format!("L{name};"))
+            .or_default()
+            .push(class_check.clone());
+
+        // is_instance_of emits infallible conversions and eager parent
+        // lookups. Only offer conversions valid throughout the class lifetime.
+        class.instance_of.retain(|relation| {
+            let parent = relation.java_type.replace('.', "/");
+            let Some(edge) = info.parents.get(&parent) else {
+                return false;
+            };
+            let Some(base) = versions.class(&parent) else {
+                return false;
+            };
+            [edge, &base.availability].iter().all(|api| {
+                api.since <= info.availability.since
+                    && api.removed.is_none()
+                    && (info.availability.extensions.is_empty()
+                        || api.since.major == 1
+                        || api.extensions == info.availability.extensions)
+            })
+        });
+
+        let mut keep = |signature: String| {
+            let (_, key) = signature.split_once("->").unwrap();
+            let member = key.split_once(':').map_or(key, |(field, _)| field);
+            let paths = versions.member_paths(&name, member);
+            if paths.is_empty() {
+                log::warn!("No SDK history for {signature}, omitting member");
+                return false;
+            }
+            let mut alternatives = Vec::new();
+            for path in paths {
+                let mut checks: Vec<_> = path
+                    .iter()
+                    .skip(1)
+                    .map(|api| requirement(api, check))
+                    .filter(|expr| *expr != class_check)
+                    .collect();
+                checks.sort();
+                checks.dedup();
+                if checks.is_empty() {
+                    // One valid path needs only the enclosing class check.
+                    return true;
+                }
+                alternatives.push(checks.join(" && "));
+            }
+            options
+                .requirements
+                .entry(signature)
+                .or_default()
+                .push(alternatives.join(" || "));
+            true
+        };
+        for methods in [
+            &mut class.constructors,
+            &mut class.methods,
+            &mut class.native_methods,
+        ] {
+            methods.retain(|method| keep(generator::generate_dex_signature(&name, method)));
+        }
+        class
+            .fields
+            .retain(|field| keep(generator::generate_field_dex_signature(&name, field)));
+        true
+    });
+}
+
+fn requirement(api: &Availability, check: &str) -> String {
+    let platform = |v: ApiLevel| format!("{check}(0, {}, {})", v.major, v.minor);
+    let mut choices = vec![platform(api.since)];
+    for (sdk, version) in &api.extensions {
+        choices.push(format!("{check}({sdk}, {version}, 0)"));
+    }
+    let mut expr = choices.join(" || ");
+    if choices.len() > 1 {
+        expr = format!("({expr})");
+    }
+    if let Some(end) = api.removed {
+        expr.push_str(&format!(" && !{}", platform(end)));
+    }
+    expr
 }
 
 /// Parse class files from a JAR archive
@@ -844,5 +955,24 @@ mod tests {
         assert_eq!(compare_target_levels("p", "o"), 1);
         assert_eq!(compare_target_levels("n", "q"), -1);
         assert_eq!(compare_target_levels("u", "p"), 1);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn extensions_are_alternatives_and_removal_is_exclusive() {
+        let api = Availability {
+            since: "34".parse().unwrap(),
+            removed: Some("36.1".parse().unwrap()),
+            deprecated: Some("35".parse().unwrap()),
+            extensions: vec![(30, 4), (31, 7)],
+        };
+        assert_eq!(
+            requirement(&api, "check"),
+            "(check(0, 34, 0) || check(30, 4, 0) || check(31, 7, 0)) && !check(0, 36, 1)"
+        );
     }
 }

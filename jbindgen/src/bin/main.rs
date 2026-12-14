@@ -195,6 +195,14 @@ enum Command {
         #[arg(long = "type-map", value_name = "MAPPING")]
         type_maps: Vec<String>,
 
+        /// Runtime predicate path taking (SDK id, major, minor) for #[jni(requires)]
+        #[arg(long, value_name = "RUST_PATH")]
+        api_check: Option<String>,
+
+        /// Override the SDK's data/api-versions.xml
+        #[arg(long, value_name = "FILE", requires = "api_check")]
+        api_versions: Option<PathBuf>,
+
         /// Path to hiddenapi-flags.csv for filtering out hidden/non-public APIs
         #[arg(long, value_name = "FILE")]
         hiddenapi_flags: Option<PathBuf>,
@@ -326,6 +334,8 @@ fn main() {
             name_prefix,
             private,
             type_maps,
+            api_check,
+            api_versions,
             hiddenapi_flags,
             allow_unsupported,
             max_target,
@@ -344,6 +354,8 @@ fn main() {
                 name_prefix,
                 private,
                 type_maps,
+                api_check,
+                api_versions,
                 hiddenapi_flags,
                 allow_unsupported,
                 max_target,
@@ -724,6 +736,8 @@ fn handle_android(
     name_prefix: Option<String>,
     private: bool,
     type_maps: Vec<String>,
+    api_check: Option<String>,
+    api_versions: Option<PathBuf>,
     hiddenapi_flags: Option<PathBuf>,
     allow_unsupported: bool,
     max_target: Option<String>,
@@ -759,6 +773,12 @@ fn handle_android(
         builder = builder.name_prefix(prefix);
     }
 
+    if let Some(function) = api_check {
+        builder = builder.android_api_check(function);
+    }
+    if let Some(path) = api_versions {
+        builder = builder.android_api_versions(path);
+    }
     if let Some(flags_path) = hiddenapi_flags {
         builder = builder.hiddenapi_flags(flags_path);
     }
