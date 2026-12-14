@@ -22,6 +22,7 @@
 
 mod android;
 mod android_sdk;
+pub mod api_versions;
 mod cafebabe_parser;
 mod error;
 mod generator;
