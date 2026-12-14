@@ -79,6 +79,14 @@ impl AndroidSdk {
         Ok(jar_path)
     }
 
+    /// Location of the public SDK history shipped alongside this platform.
+    pub fn api_versions_path(&self) -> PathBuf {
+        self.sdk_path.join(format!(
+            "platforms/android-{}/data/api-versions.xml",
+            self.api_level
+        ))
+    }
+
     /// Get the path to the android-stubs-src.jar for the configured API level
     pub fn get_stubs_src_jar(&self) -> Result<PathBuf> {
         let jar_path = self
