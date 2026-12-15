@@ -409,6 +409,16 @@ fn format_javadoc_as_rustdoc(javadoc: &str) -> String {
     output
 }
 
+fn write_javadoc(output: &mut String, doc: Option<&str>, indent: &str) {
+    if let Some(doc) = doc {
+        for line in format_javadoc_as_rustdoc(doc).lines() {
+            output.push_str(indent);
+            output.push_str(line);
+            output.push('\n');
+        }
+    }
+}
+
 fn write_requirements(out: &mut String, options: &BindgenOptions, key: &str, indent: &str) {
     if let Some(predicates) = options.requirements.get(key) {
         for predicate in predicates {
@@ -463,16 +473,11 @@ pub fn generate_with_type_map(
     // Generate the type binding header
     let vis = if options.public_type { "pub " } else { "" };
 
-    // Add class documentation if available (must be right before the type name)
-    if let Some(doc) = &class_info.documentation {
-        if !doc.is_empty() {
-            for line in format_javadoc_as_rustdoc(doc).lines() {
-                header_buffer.push_str("    ");
-                header_buffer.push_str(line);
-                header_buffer.push('\n');
-            }
-        }
-    }
+    write_javadoc(
+        &mut header_buffer,
+        class_info.documentation.as_deref(),
+        "    ",
+    );
 
     let class_key = format!("L{};", class_info.class_name.replace('.', "/"));
     write_requirements(&mut header_buffer, options, &class_key, "    ");
@@ -541,16 +546,7 @@ pub fn generate_with_type_map(
                     &mut used_primitive_types,
                 )?;
 
-                // Add constructor documentation if available
-                if let Some(doc) = &ctor.documentation {
-                    if !doc.is_empty() {
-                        for line in format_javadoc_as_rustdoc(doc).lines() {
-                            body_buffer.push_str("        ");
-                            body_buffer.push_str(line);
-                            body_buffer.push('\n');
-                        }
-                    }
-                }
+                write_javadoc(&mut body_buffer, ctor.documentation.as_deref(), "        ");
 
                 // Add #[deprecated] attribute if needed
                 if ctor.is_deprecated {
@@ -637,16 +633,7 @@ pub fn generate_with_type_map(
                     resolve_type_with_deps(&field.type_info, type_map, &mut used_types)?;
                 let needs_explicit_name = !is_reversible;
 
-                // Add field documentation if available
-                if let Some(doc) = &field.documentation {
-                    if !doc.is_empty() {
-                        for line in format_javadoc_as_rustdoc(doc).lines() {
-                            body_buffer.push_str("        ");
-                            body_buffer.push_str(line);
-                            body_buffer.push('\n');
-                        }
-                    }
-                }
+                write_javadoc(&mut body_buffer, field.documentation.as_deref(), "        ");
 
                 // Add #[deprecated] attribute if needed
                 if field.is_deprecated {
@@ -728,16 +715,11 @@ pub fn generate_with_type_map(
             };
 
             for (idx, method) in methods.iter().enumerate() {
-                // Add method documentation if available
-                if let Some(doc) = &method.documentation {
-                    if !doc.is_empty() {
-                        for line in format_javadoc_as_rustdoc(doc).lines() {
-                            body_buffer.push_str("        ");
-                            body_buffer.push_str(line);
-                            body_buffer.push('\n');
-                        }
-                    }
-                }
+                write_javadoc(
+                    &mut body_buffer,
+                    method.documentation.as_deref(),
+                    "        ",
+                );
 
                 // Add #[deprecated] attribute if needed
                 if method.is_deprecated {
@@ -863,16 +845,11 @@ pub fn generate_with_type_map(
                 };
 
                 for (idx, method) in methods.iter().enumerate() {
-                    // Add native method documentation if available
-                    if let Some(doc) = &method.documentation {
-                        if !doc.is_empty() {
-                            for line in format_javadoc_as_rustdoc(doc).lines() {
-                                body_buffer.push_str("        ");
-                                body_buffer.push_str(line);
-                                body_buffer.push('\n');
-                            }
-                        }
-                    }
+                    write_javadoc(
+                        &mut body_buffer,
+                        method.documentation.as_deref(),
+                        "        ",
+                    );
 
                     // Add #[deprecated] attribute if needed
                     if method.is_deprecated {

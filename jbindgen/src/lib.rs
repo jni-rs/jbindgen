@@ -265,20 +265,22 @@ impl Bindings {
             }
 
             // If there's a default package (empty string key), add its bindings directly
-            if let Some(default_module) = self.root_modules.get("") {
-                if !default_module.bindings.is_empty() {
+            if let Some(default_module) = self
+                .root_modules
+                .get("")
+                .filter(|module| !module.bindings.is_empty())
+            {
+                root_content.push('\n');
+                for use_stmt in &default_module.use_statements {
+                    root_content.push_str(use_stmt);
                     root_content.push('\n');
-                    for use_stmt in &default_module.use_statements {
-                        root_content.push_str(use_stmt);
-                        root_content.push('\n');
-                    }
-                    if !default_module.use_statements.is_empty() {
-                        root_content.push('\n');
-                    }
-                    for binding in &default_module.bindings {
-                        root_content.push_str(&binding.code);
-                        root_content.push('\n');
-                    }
+                }
+                if !default_module.use_statements.is_empty() {
+                    root_content.push('\n');
+                }
+                for binding in &default_module.bindings {
+                    root_content.push_str(&binding.code);
+                    root_content.push('\n');
                 }
             }
 
@@ -1392,7 +1394,7 @@ fn generate_bindings_from_jar(
 
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
-        let name = file.name().to_string();
+        let name = file.name()?.into_owned();
 
         if !name.ends_with(".class") {
             continue;
