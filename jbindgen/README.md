@@ -30,6 +30,8 @@ the `jni` crate.
   - Supports casting to superclasses and interfaces
   - Supports static and instance methods/fields
   - Fields that are `final` in Java are generated as read-only in Rust
+  - Uses raw identifiers for Rust keywords in member names (e.g. `r#match`, `r#type`).
+    Keywords that cannot be raw identifiers get a trailing underscore (e.g. `self_`).
   - Automatically gives overloaded methods unique Rust names by appending arity and parameter-type
     suffixes
   - Warns about non-overloaded methods that clash (e.g. `toUri` vs `toURI` both want to map to
