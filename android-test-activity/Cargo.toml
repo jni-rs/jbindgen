@@ -2,9 +2,7 @@
 name = "testactivity"
 version = "0.1.0"
 edition = "2024"
-
-# Exclude from parent workspace
-#[workspace]
+publish = false
 
 [dependencies]
 jni.workspace = true

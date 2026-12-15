@@ -1,6 +1,6 @@
 [package]
 name = "jbindgen"
-version = "0.1.0"
+version = "0.2.0"
 readme = "README.md"
 description = "A library and CLI tool for generating Rust JNI bindings by parsing Java APIs"
 rust-version.workspace = true

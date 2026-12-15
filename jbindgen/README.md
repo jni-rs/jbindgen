@@ -70,7 +70,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-jbindgen = "0.1.0"
+jbindgen = "0.2.0"
 ```
 
 Or install the CLI tool:
