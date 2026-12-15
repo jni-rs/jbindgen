@@ -97,7 +97,7 @@ impl AndroidSdk {
 
         if !jar_path.exists() {
             return Err(Error::AndroidSdk(format!(
-                "android-stubs-src.jar not found for API level {} at: {}. You may need to download the Android SDK Sources for this API level.",
+                "android-stubs-src.jar not found for API level {} at: {}. Check the installed Android SDK platform for this API level.",
                 self.api_level,
                 jar_path.display()
             )));

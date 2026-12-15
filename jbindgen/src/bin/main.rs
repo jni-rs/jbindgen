@@ -199,11 +199,11 @@ enum Command {
         #[arg(long, value_name = "RUST_PATH")]
         api_check: Option<String>,
 
-        /// Override the SDK's data/api-versions.xml
-        #[arg(long, value_name = "FILE", requires = "api_check")]
+        /// Override the SDK's data/api-versions.xml, with or without --api-check
+        #[arg(long, value_name = "FILE")]
         api_versions: Option<PathBuf>,
 
-        /// Path to hiddenapi-flags.csv for filtering out hidden/non-public APIs
+        /// Additionally filter members by DEX signature using hiddenapi-flags.csv
         #[arg(long, value_name = "FILE")]
         hiddenapi_flags: Option<PathBuf>,
 

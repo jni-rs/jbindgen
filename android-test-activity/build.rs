@@ -38,9 +38,17 @@ fn main() {
         );
     }
 
-    // Download hiddenapi-flags.csv if needed
-    #[allow(unused_variables)]
-    let hiddenapi_flags_path = download_hiddenapi_flags();
+    // The SDK bindings use the history that ships with this platform.
+    for input in [
+        "android.jar",
+        "android-stubs-src.jar",
+        "data/api-versions.xml",
+    ] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            android_jar.with_file_name(input).display()
+        );
+    }
 
     // Get the output directory
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -90,7 +98,6 @@ fn main() {
     #[cfg(feature = "sdk_util_time_utils")]
     generate_sdk_binding(
         &out_dir,
-        &hiddenapi_flags_path,
         "util_time_utils",
         &["android.util.TimeUtils", "android.icu.util.TimeZone"],
         "time_utils_bindings.rs",
@@ -100,7 +107,6 @@ fn main() {
     #[cfg(feature = "sdk_os_build")]
     generate_sdk_binding(
         &out_dir,
-        &hiddenapi_flags_path,
         "os_build",
         &["android.os.Build"],
         "os_build_bindings.rs",
@@ -110,7 +116,6 @@ fn main() {
     #[cfg(feature = "sdk_os_binder")]
     generate_sdk_binding(
         &out_dir,
-        &hiddenapi_flags_path,
         "os_binder",
         &["android.os.Binder"],
         "os_binder_bindings.rs",
@@ -120,7 +125,6 @@ fn main() {
     #[cfg(feature = "sdk_bluetooth")]
     generate_sdk_binding(
         &out_dir,
-        &hiddenapi_flags_path,
         "bluetooth",
         &["android.bluetooth.le.*"],
         "bluetooth_bindings.rs",
@@ -130,7 +134,6 @@ fn main() {
     #[cfg(feature = "sdk_content_intent")]
     generate_sdk_binding_with_skip(
         &out_dir,
-        &hiddenapi_flags_path,
         "content_intent",
         &["android.content.Intent"],
         "content_intent_bindings.rs",
@@ -141,7 +144,6 @@ fn main() {
     #[cfg(feature = "sdk_net_uri")]
     generate_sdk_binding(
         &out_dir,
-        &hiddenapi_flags_path,
         "net_uri",
         &["android.net.Uri"],
         "net_uri_bindings.rs",
@@ -154,64 +156,20 @@ fn main() {
     );
 }
 
-fn download_hiddenapi_flags() -> PathBuf {
-    let tmp_dir = env::var("OUT_DIR").expect("OUT_DIR is set");
-
-    let hiddenapi_flags_path = PathBuf::from(&tmp_dir).join("hiddenapi-flags.csv");
-
-    // Download only if not already present
-    if !hiddenapi_flags_path.exists() {
-        println!("cargo:warning=Downloading hiddenapi-flags.csv...");
-
-        let url = "https://dl.google.com/developers/android/baklava/non-sdk/hiddenapi-flags.csv";
-        let response = ureq::get(url)
-            .call()
-            .expect("Failed to download hiddenapi-flags.csv");
-
-        let mut reader = response.into_reader();
-        let mut file = std::fs::File::create(&hiddenapi_flags_path)
-            .expect("Failed to create hiddenapi-flags.csv");
-
-        std::io::copy(&mut reader, &mut file).expect("Failed to write hiddenapi-flags.csv");
-
-        println!(
-            "cargo:warning=Downloaded hiddenapi-flags.csv to {}",
-            hiddenapi_flags_path.display()
-        );
-    } else {
-        println!(
-            "cargo:warning=Using cached hiddenapi-flags.csv from {}",
-            hiddenapi_flags_path.display()
-        );
-    }
-
-    hiddenapi_flags_path
-}
-
 #[allow(unused)]
 fn generate_sdk_binding(
     out_dir: &Path,
-    hiddenapi_flags_path: &Path,
     sub_module: &str,
     patterns: &[&str],
     output_file: &str,
     name_prefix: Option<&str>,
 ) {
-    generate_sdk_binding_with_skip(
-        out_dir,
-        hiddenapi_flags_path,
-        sub_module,
-        patterns,
-        output_file,
-        name_prefix,
-        &[],
-    );
+    generate_sdk_binding_with_skip(out_dir, sub_module, patterns, output_file, name_prefix, &[]);
 }
 
 #[allow(unused)]
 fn generate_sdk_binding_with_skip(
     out_dir: &Path,
-    hiddenapi_flags_path: &Path,
     sub_module: &str,
     patterns: &[&str],
     output_file: &str,
@@ -228,11 +186,7 @@ fn generate_sdk_binding_with_skip(
     let mut builder = Builder::new()
         .root_path(format!("crate::sdk::{}", sub_module))
         .input_android_sdk(35, patterns.iter().map(|s| s.to_string()).collect())
-        .hiddenapi_flags(
-            hiddenapi_flags_path
-                .to_str()
-                .expect("Invalid hiddenapi_flags_path"),
-        );
+        .android_api_check("crate::sdk_at_least");
 
     if let Some(name_prefix) = name_prefix {
         builder = builder.name_prefix(name_prefix.to_string());
@@ -262,7 +216,7 @@ fn generate_sdk_binding_with_skip(
                 "cargo:warning=Failed to generate {} bindings: {}",
                 output_file, e
             );
-            println!("cargo:warning=Make sure Android SDK sources are installed for API 35");
+            println!("cargo:warning=Check the Android SDK platform and API history for API 35");
         }
     }
 }

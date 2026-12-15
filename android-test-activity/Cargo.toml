@@ -8,6 +8,7 @@ edition = "2024"
 
 [dependencies]
 jni.workspace = true
+android_system_properties = "0.1.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = [
     "fmt",
@@ -19,7 +20,6 @@ paranoid-android = "0.2"
 [build-dependencies]
 jbindgen = { path = "../jbindgen" }
 javac.workspace = true
-ureq = "2"
 
 [dev-dependencies]
 javac.workspace = true

@@ -28,6 +28,7 @@ fn gatt_and_clock() {
             vec![
                 "android.bluetooth.BluetoothGatt".into(),
                 "android.os.SystemClock".into(),
+                "android.nfc.tech.NfcA".into(),
             ],
         )
         .android_api_check("crate::available")
@@ -56,17 +57,29 @@ fn gatt_and_clock() {
     assert!(code.contains("if BluetoothGattAPI::is_available()"));
     assert!(code.contains("fn get_connected_devices()"));
     assert!(!code.contains("fn refresh("));
+
+    // The platform 36 XML lacks the NfcA -> TagTechnology edge. The
+    // interface is also outside the requested binding patterns.
+    let nfc = code
+        .split_once("pub NfcA =>")
+        .unwrap()
+        .1
+        .split("bind_java_type!")
+        .next()
+        .unwrap();
+    assert!(nfc.contains("fn connect()"));
+    assert!(nfc.contains("fn close()"));
 }
 
 #[test]
-fn versioning_requires_android_input_and_a_checker() {
+fn versioning_requires_android_input() {
     let bad = Builder::new()
         .input_class("unused.class")
         .android_api_check("crate::check")
         .generate();
     assert!(matches!(bad, Err(jbindgen::Error::AndroidSdk(_))));
     let bad = Builder::new()
-        .input_android_sdk(36, vec![])
+        .input_class("unused.class")
         .android_api_versions("unused.xml")
         .generate();
     assert!(matches!(bad, Err(jbindgen::Error::AndroidSdk(_))));

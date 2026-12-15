@@ -17,7 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Android SDK generation automatically uses Metalava history when available.
+  `--api-versions` and `Builder::android_api_versions` also work without a runtime
+  checker. Hidden API CSV filtering remains optional.
+
 ### Fixed
+- Resolve inherited Android members through relationships found only in the
+  SDK stubs. With runtime checks enabled, guard these relationships at the
+  selected SDK level and omit declarations whose history remains unknown.
 - Java fields and methods named after Rust keywords now generate valid
   bindings such as `r#type`, `r#move` and `r#match`. Keywords that cannot
   be raw identifiers get a trailing underscore, as in `self_`

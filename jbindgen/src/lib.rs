@@ -900,7 +900,9 @@ impl Builder {
     /// * `patterns` - Patterns to match SDK APIs (e.g., ["android.app.*", "android.os.Build"])
     ///
     /// Use `.patterns()` to add additional patterns after construction.
-    /// Use `.hiddenapi_flags()` to set the path to hiddenapi-flags.csv for filtering.
+    /// Uses the platform's Metalava API history when present. Missing history
+    /// falls back to the SDK stubs unless runtime checks are requested.
+    /// Use [Self::hiddenapi_flags] for additional CSV filtering.
     pub fn input_android_sdk(mut self, api_level: u32, patterns: Vec<String>) -> Self {
         self.input = Some(InputSource::AndroidSdk {
             api_level,
@@ -929,7 +931,9 @@ impl Builder {
         self
     }
 
-    /// Override the platform's data/api-versions.xml for [Self::android_api_check].
+    /// Override the platform's `data/api-versions.xml` for Android SDK input.
+    /// An explicit file must be readable and valid. This also works without
+    /// [Self::android_api_check], in which case no runtime checks are added.
     pub fn android_api_versions(mut self, path: impl Into<PathBuf>) -> Self {
         self.api_versions = Some(path.into());
         self
@@ -937,9 +941,9 @@ impl Builder {
 
     /// Set the path to hiddenapi-flags.csv for filtering Android SDK APIs.
     ///
-    /// Only applies to Android SDK input. Filters out non-public/hidden APIs.
-    /// By default, only APIs marked as "public-api" or "sdk" are included.
-    /// Use `.allow_unsupported()` and `.max_target()` to include additional APIs.
+    /// This additional filter keeps members whose exact DEX signatures are
+    /// listed with an allowed flag ("public-api" or "sdk" by default).
+    /// [Self::allow_unsupported] and [Self::max_target] relax only this filter.
     ///
     /// # Arguments
     ///
@@ -1208,14 +1212,11 @@ impl Builder {
             .input
             .ok_or_else(|| Error::CodeGen("No input source specified".to_string()))?;
 
-        if self.api_versions.is_some() && self.api_check.is_none() {
+        if (self.api_check.is_some() || self.api_versions.is_some())
+            && !matches!(input, InputSource::AndroidSdk { .. })
+        {
             return Err(Error::AndroidSdk(
-                "android_api_versions requires android_api_check".into(),
-            ));
-        }
-        if self.api_check.is_some() && !matches!(input, InputSource::AndroidSdk { .. }) {
-            return Err(Error::AndroidSdk(
-                "android_api_check requires Android SDK input".into(),
+                "android_api_versions and android_api_check require Android SDK input".into(),
             ));
         }
 
