@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["jbindgen", "annotations", "android-test-activity"]
+default-members = ["jbindgen"]
 
 [workspace.package]
 rust-version = "1.90"
