@@ -4,6 +4,26 @@ use tracing::{error, info};
 
 pub mod sdk;
 
+// Check platform versions without re-entering JNI binding initialization.
+// The test activity does not rely on optional SDK extensions.
+pub fn sdk_at_least(sdk: u32, major: u32, minor: u32) -> bool {
+    use android_system_properties::AndroidSystemProperties;
+    use std::sync::LazyLock;
+
+    static DEVICE: LazyLock<Option<(u32, u32)>> = LazyLock::new(|| {
+        let props = AndroidSystemProperties::new();
+        let major = props.get("ro.build.version.sdk")?.parse().ok()?;
+        // Older Android releases only report a major version.
+        let minor = props
+            .get("ro.build.version.sdk_full")
+            .and_then(|v| v.split_once('.')?.1.parse().ok())
+            .unwrap_or(0);
+        Some((major, minor))
+    });
+
+    sdk == 0 && DEVICE.is_some_and(|level| level >= (major, minor))
+}
+
 // Include the generated bindings from build.rs
 include!(concat!(env!("OUT_DIR"), "/test_activity_bindings.rs"));
 

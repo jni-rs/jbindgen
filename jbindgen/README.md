@@ -21,10 +21,12 @@ the `jni` crate.
   - Skips `package-info.class` and `module-info.class`, which describe packages
     and modules
 - Android SDK bindings support
-  - Parses both `android.jar` (bytecode) and `android-stubs-src.jar` (source stubs) to get complete
-    public API surface
-  - Supports filtering using `hiddenapi-flags.csv` to exclude hidden/non-public APIs (using unsupported
-    Android APIs can lead to runtime crashes and Play Store rejections)
+  - Matches compiled and source stubs and automatically consults Metalava's
+    `api-versions.xml` history when available.
+  - Optionally generates [runtime version checks](#android-sdk-level-checks)
+    for Android platform levels and SDK extensions before JNI lookups.
+  - Supports [additional filtering](#optional-hidden-api-filtering) with
+    `hiddenapi-flags.csv`.
 - Generates `jni::bind_java_type!` based JNI bindings
   - Supports constructors, methods, native methods and fields
   - Uses declared Java names independently of filenames. A file called
@@ -151,58 +153,74 @@ jbindgen java --root crate::bindings::jni src/MyClass.java
 
 ### Android SDK Bindings
 
-Generate bindings from the Android SDK:
+Set `ANDROID_HOME` or `ANDROID_SDK_ROOT` and install the SDK platform you
+want to generate bindings from. The examples use API 36. The platform
+directory supplies `android.jar`, `android-stubs-src.jar` and Metalava's
+public API history in `data/api-versions.xml`.
+
+For an app that supports older devices, define
+[`sdk_at_least` in your crate root](#define-the-check-in-your-app) and pass
+its path to `--api-check`. This generates runtime checks before JNI lookups.
+Use `jni` 0.22.5 or later for these bindings.
 
 ```bash
-# Generate bindings for a specific Android class (assuming bindings will be imported under `crate` root in lib.rs)
-jbindgen android --api-level 35 --pattern android.app.Activity
-
-# Generate bindings for multiple classes using wildcards
-jbindgen android --api-level 35 --pattern 'android.app.*'
-
-# Save to a directory (one file per class)
-jbindgen android --api-level 35 --output-dir bindings/ --pattern 'android.os.*'
-
-# Save to a single file
-jbindgen android --api-level 35 --output-file activity.rs --pattern android.app.Activity
-
-# Filter out hidden/non-public APIs using hiddenapi-flags.csv
-jbindgen android --api-level 35 --pattern 'android.os.*' \
-    --hiddenapi-flags /path/to/hiddenapi-flags.csv \
-    --output-dir bindings/
+# Include the generated file with include!("sdk.rs") in src/lib.rs.
+jbindgen android --api-level 36 \
+    --pattern android.bluetooth.BluetoothGatt --pattern android.os.SystemClock \
+    --api-check crate::sdk_at_least --output-file src/sdk.rs
 ```
 
-**Requirements for Android SDK support:**
-- Set `ANDROID_HOME` or `ANDROID_SDK_ROOT` environment variable
-- Install the Android SDK for the target API level
-- Download Android SDK Sources for the API level (required for parsing source stubs)
+Alternatively, generate a module tree and declare `pub mod sdk;` in
+`src/lib.rs`. Set `--root` to the Rust module path of the generated bindings.
 
-**How it works:**
-
-Android bindings are generated through a multi-stage filtering process:
-
-1. Parse `android.jar` (compiled bytecode) for the complete implementation
-2. Parse `android-stubs-src.jar` (source stubs) for the public API surface
-3. Intersect the two, keeping only APIs present in both
-4. Optionally filter using `hiddenapi-flags.csv` to exclude hidden/non-public APIs
-
-This ensures bindings only include APIs that are both implemented and officially public.
-
-**Example:**
 ```bash
-export ANDROID_HOME=/path/to/android-sdk
-jbindgen android --api-level 35 --output-dir android-bindings/ --pattern android.os.Build
+jbindgen android --api-level 36 --pattern 'android.bluetooth.le.*' \
+    --api-check crate::sdk_at_least --root crate::sdk --output-dir src/sdk
 ```
 
-This generates bindings for `android.os.Build` and its nested classes.
+To inspect bindings without adding runtime checks, omit `--api-check`.
+
+```bash
+jbindgen android --api-level 36 --pattern android.os.Build
+```
+
+#### How jbindgen selects APIs
+
+jbindgen starts with classes and members present in both the compiled SDK
+stubs and the source stubs. It automatically reads the selected platform's
+Metalava history when present. It excludes APIs that the history shows were
+removed or aren't available yet, taking SDK extension alternatives into
+account. To use a different history file, pass `--api-versions PATH` or
+`.android_api_versions(path)` with or without a runtime checker.
+
+- **Without a checker**, jbindgen warns and uses the stubs alone if it
+  cannot load the platform history. When history is incomplete, it keeps
+  and warns about unresolved declarations. JNI lookups can fail on older
+  devices.
+- **With a checker**, jbindgen requires the history file. It warns and skips
+  unresolved declarations to avoid unguarded JNI lookups. If only the stubs
+  record a parent relationship needed to resolve a member, the generated
+  check requires at least the selected platform level for that relationship.
+
+An explicitly supplied history file must exist and parse successfully.
+
+#### Optional hidden API filtering
+
+Use `--hiddenapi-flags PATH` or `.hiddenapi_flags(path)` if you also need
+Android's release-specific `hiddenapi-flags.csv` policy. This additional
+filter keeps only members whose exact DEX signatures have an allowed flag
+(`public-api` or `sdk` by default). Missing signatures are excluded, which
+can drop public members recorded under a different declaring class.
+`--allow-unsupported` and `--max-target` relax only this filter. The CSV
+cannot add declarations missing from the stubs or supply runtime checks.
 
 ### Android SDK Level Checks
 
 If you build against SDK 36 and support older devices, some APIs will be
 missing at runtime. For example, `SystemClock.uptimeNanos()` requires API
-35. On an API 34 device, the generated bindings skip the lookup for
-`uptimeNanos()` so you can still call `uptimeMillis()`. Calling the newer
-method returns `UnsupportedVersion`.
+35. With runtime checks enabled on an API 34 device, the bindings skip
+the lookup for `uptimeNanos()` so you can still call `uptimeMillis()`.
+Calling the newer method returns `UnsupportedVersion`.
 
 #### Define the check in your app
 
@@ -263,21 +281,6 @@ Include the generated file alongside `sdk_at_least` in your crate root.
 ```rust
 include!(concat!(env!("OUT_DIR"), "/sdk.rs"));
 ```
-
-#### Generate bindings with the CLI
-
-To generate bindings ahead of time, pass the function path to `--api-check`.
-
-```bash
-jbindgen android --api-level 36 --pattern android.os.SystemClock \
-    --api-check crate::sdk_at_least --output-file src/sdk.rs
-```
-
-Use `include!("sdk.rs");` in your crate root for this version.
-
-Both approaches read `platforms/android-36/data/api-versions.xml` from the
-Android SDK. To supply a different history file, use
-`.android_api_versions(path)` or `--api-versions PATH`.
 
 ### Custom Requirements
 

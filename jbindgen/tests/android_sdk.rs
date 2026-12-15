@@ -30,7 +30,7 @@ fn test_android_activity_binding() {
         }
         Err(e) => {
             println!("Note: Test failed with: {}", e);
-            println!("This is expected if Android SDK sources are not installed for API 35");
+            println!("Check the installed Android SDK platform for API 35");
         }
     }
 }
@@ -61,7 +61,7 @@ fn test_android_app_package_binding() {
         }
         Err(e) => {
             println!("Note: Test failed with: {}", e);
-            println!("This is expected if Android SDK sources are not installed for API 35");
+            println!("Check the installed Android SDK platform for API 35");
         }
     }
 }
@@ -94,7 +94,7 @@ fn test_android_sdk_discovery() {
                 }
                 Err(e) => {
                     println!("Could not find android-stubs-src.jar: {}", e);
-                    println!("You may need to install Android SDK Sources for API 35");
+                    println!("Check the installed Android SDK platform for API 35");
                 }
             }
         }

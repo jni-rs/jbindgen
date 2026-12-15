@@ -1,26 +1,14 @@
-//! Android-specific binding generation with API filtering
+//! Android SDK bindings use the intersection of the compiled and source
+//! stubs, with the platform's Metalava history when available. An explicit
+//! history or a runtime checker makes the history file mandatory.
 //!
-//! This module provides functionality for generating bindings for Android SDK APIs
-//! by intersecting class definitions from android.jar (compiled bytecode) with
-//! android-stubs-src.jar (source stubs), and optionally filtering based on
-//! hiddenapi-flags.csv to exclude non-public/hidden APIs.
+//! Metalava tells us when an API is available. A missing entry can also mean
+//! incomplete inheritance information. Keep unresolved declarations from
+//! the stubs unless runtime guards are requested, in which case an unchecked
+//! JNI lookup could break initialization on older devices.
 //!
-//! ## Overview
-//!
-//! Android SDK bindings are generated through a multi-stage filtering process:
-//!
-//! 1. **Parse android.jar**: Extract class information from compiled bytecode (.class files)
-//!    in the platform's android.jar.
-//!
-//! 2. **Parse android-stubs-src.jar**: Extract class information from Java source stubs.
-//!    Contains API documentation and annotations about public APIs.
-//!
-//! 3. **Intersect**: Only keep constructors, methods, fields, and native methods that
-//!    exist in BOTH sources to help ensure we only generate bindings for APIs that are
-//!    part of the supported public SDK surface.
-//!
-//! 4. **Filter hidden APIs** (optional): If a hiddenapi-flags.csv file is provided,
-//!    further filter the APIs to exclude those marked as hidden or non-public by Android.
+//! An optional hidden API CSV further restricts members by exact DEX
+//! signature. It cannot add APIs absent from either stub JAR.
 //!
 //! ## Hidden API Filtering
 //!
@@ -105,7 +93,7 @@ pub struct HiddenApiFilter {
     /// Allow APIs marked as "unsupported"
     pub allow_unsupported: bool,
     /// Maximum target level (e.g., "o", "p", "q") for conditional API support
-    /// When set, APIs with max-target-<level> are included if level >= this value
+    /// Include APIs with a `max-target-<level>` flag at or above this level.
     pub max_target: Option<String>,
 }
 
@@ -117,6 +105,8 @@ pub struct HiddenApiFilter {
 /// * `patterns` - Patterns to match classes (e.g., ["android.app.*"])
 /// * `hiddenapi_flags_path` - Optional path to hiddenapi-flags.csv for filtering
 /// * `hiddenapi_filter` - Filter configuration for hidden API filtering (only used if hiddenapi_flags_path is Some)
+/// * `api_check` - Optional Rust function for runtime availability checks
+/// * `api_versions` - Optional override for the platform's Metalava history
 /// * `options` - Binding generation options
 /// * `extra_type_map` - Additional type mappings
 #[allow(clippy::too_many_arguments)]
@@ -132,7 +122,9 @@ pub fn generate_android_bindings(
 ) -> Result<Vec<ModuleBinding>> {
     let sdk = AndroidSdk::from_env(api_level)?;
 
-    // Parse android.jar (bytecode) for actual implementation
+    let history = load_api_versions(&sdk, api_versions, api_check.is_some())?;
+
+    // Parse the compiled SDK stubs.
     let android_jar = sdk.get_android_jar()?;
     let jar_classes = parse_jar_classes(&android_jar, patterns)?;
 
@@ -150,10 +142,14 @@ pub fn generate_android_bindings(
         filtered_classes = filter_hidden_apis(filtered_classes, &hidden_apis)?;
     }
 
-    if let Some(check) = api_check {
-        let default_path = sdk.api_versions_path();
-        let versions = ApiVersions::from_file(api_versions.unwrap_or(&default_path))?;
-        apply_api_versions(&mut filtered_classes, &versions, check, &mut options);
+    if let Some(versions) = history {
+        apply_api_versions(
+            &mut filtered_classes,
+            &versions,
+            api_level,
+            api_check,
+            &mut options,
+        );
     }
 
     // Generate bindings from filtered classes
@@ -179,75 +175,111 @@ pub fn generate_android_bindings(
     Ok(results)
 }
 
-// The SDK history is a public API allowlist. An unknown entry must not
-// become an unconditional JNI lookup, even if a stub jar contains it.
+fn load_api_versions(
+    sdk: &AndroidSdk,
+    override_path: Option<&Path>,
+    checked: bool,
+) -> Result<Option<ApiVersions>> {
+    let default_path = sdk.api_versions_path();
+    let path = override_path.unwrap_or(&default_path);
+    match ApiVersions::from_file(path) {
+        Ok(history) => Ok(Some(history)),
+        Err(err) if !checked && override_path.is_none() => {
+            log::warn!("Cannot load SDK history, using the SDK stubs alone: {err}");
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+// A member present in both stubs can also be provided by an SDK extension
+// before its platform introduction. Removal is exclusive in either case.
+fn available_in_sdk(api: &Availability, level: ApiLevel) -> bool {
+    (api.since <= level || !api.extensions.is_empty()) && api.removed.is_none_or(|end| level < end)
+}
+
+fn keep_unresolved(signature: &str, checked: bool) -> bool {
+    if checked {
+        log::warn!(
+            "No SDK history for {signature}, omitting it because runtime checks are enabled"
+        );
+    } else {
+        log::warn!("No SDK history for {signature}, keeping the declaration from the SDK stubs");
+    }
+    !checked
+}
+
 fn apply_api_versions(
     classes: &mut Vec<ClassInfo>,
     versions: &ApiVersions,
-    check: &str,
+    api_level: u32,
+    check: Option<&str>,
     options: &mut BindgenOptions,
 ) {
+    let level = ApiLevel {
+        major: api_level,
+        minor: 0,
+    };
+    // A relationship found only in the selected stubs is known to hold
+    // there. Do not assume it existed when the child was first introduced.
+    let stub_edge = Availability {
+        since: level,
+        removed: None,
+        deprecated: None,
+        extensions: Vec::new(),
+    };
     classes.retain_mut(|class| {
         let name = class.class_name.replace('.', "/");
         let Some(info) = versions.class(&name) else {
-            log::warn!("No SDK history for {name}, omitting class");
-            return false;
+            return keep_unresolved(&name, check.is_some());
         };
-        let class_check = requirement(&info.availability, check);
-        options
-            .requirements
-            .entry(format!("L{name};"))
-            .or_default()
-            .push(class_check.clone());
-
-        // is_instance_of emits infallible conversions and eager parent
-        // lookups. Only offer conversions valid throughout the class lifetime.
-        class.instance_of.retain(|relation| {
-            let parent = relation.java_type.replace('.', "/");
-            let Some(edge) = info.parents.get(&parent) else {
-                return false;
-            };
-            let Some(base) = versions.class(&parent) else {
-                return false;
-            };
-            [edge, &base.availability].iter().all(|api| {
-                api.since <= info.availability.since
-                    && api.removed.is_none()
-                    && (info.availability.extensions.is_empty()
-                        || api.since.major == 1
-                        || api.extensions == info.availability.extensions)
-            })
+        if !available_in_sdk(&info.availability, level) {
+            return false;
+        }
+        let class_check = check.map(|check| {
+            let expr = requirement(&info.availability, check);
+            options
+                .requirements
+                .entry(format!("L{name};"))
+                .or_default()
+                .push(expr.clone());
+            (check, expr)
         });
 
+        // Metalava can omit a direct interface (e.g. NfcA -> TagTechnology).
+        // Resolve the parent in the full history even when the user selected
+        // only the child. Never replace a recorded edge or inherit a constructor.
+        let stub_parents: Vec<_> = class
+            .instance_of
+            .iter()
+            .map(|relation| relation.java_type.replace('.', "/"))
+            .filter(|parent| !info.parents.contains_key(parent))
+            .collect();
         let mut keep = |signature: String| {
             let (_, key) = signature.split_once("->").unwrap();
             let member = key.split_once(':').map_or(key, |(field, _)| field);
-            let paths = versions.member_paths(&name, member);
+            let mut paths = versions.member_paths(&name, member);
+            if paths.is_empty() && !member.starts_with("<init>(") {
+                for parent in &stub_parents {
+                    for path in versions.member_paths(parent, member) {
+                        let mut inherited = vec![&info.availability, &stub_edge];
+                        inherited.extend(path);
+                        paths.push(inherited);
+                    }
+                }
+            }
             if paths.is_empty() {
-                log::warn!("No SDK history for {signature}, omitting member");
+                return keep_unresolved(&signature, check.is_some());
+            }
+            if !paths
+                .iter()
+                .any(|path| path.iter().all(|api| available_in_sdk(api, level)))
+            {
                 return false;
             }
-            let mut alternatives = Vec::new();
-            for path in paths {
-                let mut checks: Vec<_> = path
-                    .iter()
-                    .skip(1)
-                    .map(|api| requirement(api, check))
-                    .filter(|expr| *expr != class_check)
-                    .collect();
-                checks.sort();
-                checks.dedup();
-                if checks.is_empty() {
-                    // One valid path needs only the enclosing class check.
-                    return true;
-                }
-                alternatives.push(checks.join(" && "));
+            if let Some((check, class_expr)) = &class_check {
+                add_member_requirement(options, signature, paths, check, class_expr);
             }
-            options
-                .requirements
-                .entry(signature)
-                .or_default()
-                .push(alternatives.join(" || "));
             true
         };
         for methods in [
@@ -260,8 +292,63 @@ fn apply_api_versions(
         class
             .fields
             .retain(|field| keep(generator::generate_field_dex_signature(&name, field)));
+
+        // is_instance_of emits infallible conversions and eager parent
+        // lookups. With runtime checks we need a recorded relationship
+        // valid throughout the class lifetime. The stubs alone cannot prove it.
+        class.instance_of.retain(|relation| {
+            let parent = relation.java_type.replace('.', "/");
+            let edge = info.parents.get(&parent);
+            let base = versions.class(&parent).map(|p| &p.availability);
+            if check.is_none() {
+                return [edge, base]
+                    .into_iter()
+                    .flatten()
+                    .all(|api| available_in_sdk(api, level));
+            }
+            let (Some(edge), Some(base)) = (edge, base) else {
+                return false;
+            };
+            [edge, base].iter().all(|api| {
+                api.since <= info.availability.since
+                    && api.removed.is_none()
+                    && (info.availability.extensions.is_empty()
+                        || api.since.major == 1
+                        || api.extensions == info.availability.extensions)
+            })
+        });
         true
     });
+}
+
+fn add_member_requirement(
+    options: &mut BindgenOptions,
+    signature: String,
+    paths: Vec<Vec<&Availability>>,
+    check: &str,
+    class_expr: &str,
+) {
+    let mut alternatives = Vec::new();
+    for path in paths {
+        let mut checks: Vec<_> = path
+            .iter()
+            .skip(1)
+            .map(|api| requirement(api, check))
+            .filter(|expr| expr != class_expr)
+            .collect();
+        checks.sort();
+        checks.dedup();
+        if checks.is_empty() {
+            // One valid path needs only the enclosing class check.
+            return;
+        }
+        alternatives.push(checks.join(" && "));
+    }
+    options
+        .requirements
+        .entry(signature)
+        .or_default()
+        .push(alternatives.join(" || "));
 }
 
 fn requirement(api: &Availability, check: &str) -> String {
