@@ -41,8 +41,9 @@ public class Parser {
         private final String content;
         private final String className;
 
-        public JarSourceFileObject(String name, String content) {
-            super(URI.create("jar:///" + name.replace('\\', '/')), Kind.SOURCE);
+        public JarSourceFileObject(String name, String content) throws URISyntaxException {
+            // Pass the entry as a path so spaces, '#' and '%' are quoted as filename characters.
+            super(new URI("jar", "", "/" + name, null, null), Kind.SOURCE);
             this.content = content;
             this.className = name;
         }
@@ -208,6 +209,8 @@ public class Parser {
                     }
 
                     sources.add(new JarSourceFileObject(name, content.toString()));
+                } catch (URISyntaxException e) {
+                    throw new IOException("Invalid source entry name: " + name, e);
                 }
             }
         }

@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 use jbindgen::Builder;
@@ -14,6 +15,121 @@ fn setup_test_output(test_name: &str) -> PathBuf {
     fs::create_dir_all(&out_dir).expect("Failed to create test output directory");
 
     out_dir
+}
+
+#[test]
+fn test_package_and_module_descriptors() {
+    let dir = setup_test_output("descriptors");
+    let module = dir.join("module-info.java");
+    let package = dir.join("package-info.java");
+    let source = dir.join("class.java");
+    fs::write(&module, "module example { exports net.foo; }").unwrap();
+    fs::write(&package, "@Deprecated package net.foo;").unwrap();
+    fs::write(&source, "package net.foo; class RealType {}").unwrap();
+    javac::Build::new()
+        .files([&module, &package, &source])
+        .output_dir(&dir)
+        .compile();
+
+    let path = dir.join("classes.jar");
+    let mut jar = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for name in [
+        "module-info.class",
+        "net/foo/package-info.class",
+        "net/foo/RealType.class",
+    ] {
+        let file = dir.join(name);
+        let bytes = fs::read(&file).unwrap();
+        jar.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        jar.write_all(&bytes).unwrap();
+        if name.ends_with("-info.class") {
+            for builder in [
+                Builder::new().input_class(&file),
+                Builder::new().input_class_bytes(bytes),
+            ] {
+                let bindings = builder.generate().unwrap();
+                assert!(bindings.is_empty());
+                assert!(bindings.type_map(None).is_empty());
+            }
+        }
+    }
+    jar.finish().unwrap();
+    let bindings = Builder::new().input_jar(&path).generate().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(
+        bindings.type_map(None).get_rust_type("net.foo.RealType"),
+        Some("crate::net::foo::RealType")
+    );
+    assert!(!bindings.to_string().contains("-info"));
+}
+
+#[test]
+fn test_jvm_only_class_names() {
+    let dir = setup_test_output("jvm_only_names");
+    let source = dir.join("class.java");
+    fs::write(&source, "class Hello {}").unwrap();
+    javac::Build::new().file(source).output_dir(&dir).compile();
+
+    // javac cannot declare these JVM names. Replace just the five-byte
+    // binary name in the constant pool without changing its length.
+    let mut bytes = fs::read(dir.join("Hello.class")).unwrap();
+    let start = bytes
+        .windows(8)
+        .position(|s| s == b"\x01\x00\x05Hello")
+        .unwrap()
+        + 3;
+    for (java, rust) in [
+        ("class", "class_"),
+        ("a-b-c", "a_u2d_b_u2d_c"),
+        ("12345", "_12345"),
+    ] {
+        bytes[start..start + 5].copy_from_slice(java.as_bytes());
+        let bindings = Builder::new()
+            .input_class_bytes(bytes.clone())
+            .generate()
+            .unwrap();
+        assert!(
+            bindings
+                .to_string()
+                .contains(&format!("pub {rust} => \".{java}\""))
+        );
+    }
+}
+
+#[test]
+fn test_source_jar_filenames() {
+    let dir = setup_test_output("source_filenames");
+    let path = dir.join("sources.jar");
+    let mut jar = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for (name, class) in [
+        ("class.java", "First"),
+        ("match.java", "match"),
+        ("file #1 (100%).java", "match_"),
+    ] {
+        jar.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(jar, "package example; class {class} {{}}").unwrap();
+    }
+    jar.finish().unwrap();
+    let bindings = Builder::new()
+        .input_sources(vec![path], vec![], vec![])
+        .generate()
+        .unwrap();
+    assert_eq!(bindings.len(), 3);
+    let code = bindings.to_string();
+    assert!(code.contains("pub First => \"example.First\""));
+    assert!(code.contains("pub match__ => \"example.match\""));
+    assert!(code.contains("pub match_ => \"example.match_\""));
+    let map = bindings.type_map(None);
+    assert_eq!(
+        map.get_rust_type("example.match"),
+        Some("crate::example::match__")
+    );
+    assert_eq!(
+        map.get_rust_type("example.match_"),
+        Some("crate::example::match_")
+    );
 }
 
 #[test]

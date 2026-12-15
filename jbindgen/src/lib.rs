@@ -875,7 +875,7 @@ impl Builder {
     ///
     /// # Arguments
     ///
-    /// * `source_paths` - Paths to Java source files or directories
+    /// * `source_paths` - Paths to Java source files, source JARs or directories
     /// * `classpath` - Classpath entries needed for compilation
     /// * `patterns` - Patterns to match classes (e.g., ["android.app.*", "android.os.Build"])
     pub fn input_sources(
@@ -1238,18 +1238,19 @@ impl Builder {
 
         match input {
             InputSource::ClassFile(path) => {
-                let binding = generate_bindings_with_type_map(&path, &options, type_map.clone())?;
+                let bindings =
+                    generate_bindings_from_bytes(&fs::read(path)?, &options, type_map.clone())?;
                 Ok(Bindings::new(
-                    vec![binding],
+                    bindings,
                     generate_jni_init,
                     type_map,
                     root_path,
                 ))
             }
             InputSource::ClassBytes(bytes) => {
-                let binding = generate_bindings_from_bytes(&bytes, &options, type_map.clone())?;
+                let bindings = generate_bindings_from_bytes(&bytes, &options, type_map.clone())?;
                 Ok(Bindings::new(
-                    vec![binding],
+                    bindings,
                     generate_jni_init,
                     type_map,
                     root_path,
@@ -1358,27 +1359,24 @@ fn matches_any_pattern(name: &str, patterns: &[String]) -> bool {
     false
 }
 
-fn generate_bindings_with_type_map(
-    class_file_path: &Path,
-    options: &BindgenOptions,
-    extra_type_map: Vec<(String, String)>,
-) -> Result<ModuleBinding> {
-    let bytes = fs::read(class_file_path)?;
-    generate_bindings_from_bytes(&bytes, options, extra_type_map)
-}
-
 fn generate_bindings_from_bytes(
     bytes: &[u8],
     options: &BindgenOptions,
     extra_type_map: Vec<(String, String)>,
-) -> Result<ModuleBinding> {
+) -> Result<Vec<ModuleBinding>> {
     let class = cafebabe::parse_class(bytes)?;
-    let class_info = cafebabe_parser::parse_class(&class)?;
+    let Some(class_info) = cafebabe_parser::parse_class(&class)? else {
+        return Ok(Vec::new());
+    };
 
     let mut type_map = generator::TypeMap::from_classes(std::iter::once(&class_info), options);
     type_map.merge(extra_type_map);
 
-    generator::generate_with_type_map(&class_info, options, &type_map)
+    Ok(vec![generator::generate_with_type_map(
+        &class_info,
+        options,
+        &type_map,
+    )?])
 }
 
 fn generate_bindings_from_jar(
@@ -1410,10 +1408,11 @@ fn generate_bindings_from_jar(
 
         let class = cafebabe::parse_class(&bytes)
             .map_err(|e| Error::CodeGen(format!("Failed to parse cafebabe for {}: {}", name, e)))?;
-        let class_info = cafebabe_parser::parse_class(&class)
-            .map_err(|e| Error::CodeGen(format!("Failed to parse {}: {}", name, e)))?;
-
-        classes.push((name.clone(), class_info));
+        if let Some(class_info) = cafebabe_parser::parse_class(&class)
+            .map_err(|e| Error::CodeGen(format!("Failed to parse {}: {}", name, e)))?
+        {
+            classes.push((name, class_info));
+        }
     }
 
     let mut type_map = generator::TypeMap::from_classes(classes.iter().map(|(_, c)| c), options);

@@ -305,11 +305,12 @@ fn parse_jar_classes(jar_path: &Path, patterns: &[String]) -> Result<HashMap<Str
 
         match cafebabe::parse_class(&bytes) {
             Ok(class) => match cafebabe_parser::parse_class(&class) {
-                Ok(class_info) => {
+                Ok(Some(class_info)) => {
                     // Use fully qualified class name as key (e.g., "android.app.Activity")
                     let key = class_info.class_name.replace('/', ".");
                     classes.insert(key, class_info);
                 }
+                Ok(None) => continue,
                 Err(e) => {
                     eprintln!("Warning: Failed to parse {}: {}", name, e);
                 }

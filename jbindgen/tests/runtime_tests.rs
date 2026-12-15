@@ -379,6 +379,52 @@ fn test_accessor_collisions_runtime() {
     run_test_project(&project_dir);
 }
 
+/// <test:keyword_paths>
+/// ```rust
+/// fn test_impl(env: &mut Env) -> jni::errors::Result<()> {
+///     use super::example::type_::{Factory, match_};
+///     let obj: match_ = Factory::create(env)?;
+///     assert_eq!(obj.answer(env)?, 42);
+///     Ok(())
+/// }
+/// ```
+/// </test:keyword_paths>
+#[test]
+fn test_keyword_paths_runtime() {
+    let dir = setup_test_output("keyword_paths_compile");
+    // Java keywords are valid filenames for package-private declarations.
+    let factory = dir.join("class.java");
+    let product = dir.join("match.java");
+    fs::write(
+        &factory,
+        "package example.type;
+         class Factory {
+             public static match create() { return new match(); }
+         }",
+    )
+    .unwrap();
+    fs::write(
+        &product,
+        "package example.type; public class match { public int answer() { return 42; } }",
+    )
+    .unwrap();
+    javac::Build::new()
+        .files([&factory, &product])
+        .output_dir(&dir)
+        .compile();
+    let bindings = Builder::new()
+        .input_sources(vec![factory, product], vec![], vec![])
+        .generate()
+        .unwrap();
+    assert_eq!(
+        bindings.type_map(None).get_rust_type("example.type.match"),
+        Some("crate::example::type_::match_")
+    );
+    let test_code = extract_test_code(include_str!("runtime_tests.rs"), "keyword_paths");
+    let project_dir = create_test_project("keyword_paths", &bindings.to_string(), &test_code, &dir);
+    run_test_project(&project_dir);
+}
+
 /// Tests the following rustdoc code, copied into a standalone crate with
 /// generated test class bindings.
 ///

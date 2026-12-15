@@ -22,6 +22,7 @@ env_logger = "0.11"
 cafebabe.workspace = true
 roxmltree = "0.21"
 thiserror.workspace = true
+unicode-ident = "1"
 clap = { version = "4", features = ["derive"] }
 zip.workspace = true
 
