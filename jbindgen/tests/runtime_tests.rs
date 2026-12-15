@@ -321,6 +321,64 @@ fn test_rust_keywords_runtime() {
     run_test_project(&project_dir);
 }
 
+/// Check that methods keep their names and renamed accessors still read
+/// and write the original Java fields.
+///
+/// <test:accessor_collisions>
+/// ```rust
+/// fn test_impl(env: &mut Env) -> jni::errors::Result<()> {
+///     use super::com::example::AccessorCollisions;
+///     let obj = AccessorCollisions::new(env)?;
+///     obj.set_foo__(env, 5)?;
+///     assert_eq!(obj.foo__(env)?, 5);
+///     assert_eq!(obj.foo(env)?, 6);
+///     assert_eq!(obj.foo_(env)?, 7);
+///     obj.set_foo(env, 5)?;
+///     assert_eq!(obj.foo__(env)?, 10);
+///     obj.set_foo_(env, 5)?;
+///     assert_eq!(obj.foo__(env)?, 15);
+///
+///     obj.set_bar_(env, 3)?;
+///     assert_eq!(obj.bar(env)?, 3);
+///     obj.set_bar(env, 3)?;
+///     assert_eq!(obj.bar(env)?, 12);
+///
+///     // Only the getter collides. The default setter must remain callable.
+///     obj.set_value(env, 5)?;
+///     assert_eq!(obj.value_(env)?, 5);
+///     assert_eq!(obj.value(env)?, 6);
+///
+///     // Leading underscores go before set_, and collision suffixes go last.
+///     obj.__set_offset_(env, 7)?;
+///     assert_eq!(obj.__offset(env)?, 7);
+///     obj.__set_offset(env, 7)?;
+///     assert_eq!(obj.__offset(env)?, 14);
+///
+///     assert_eq!(AccessorCollisions::count_(env)?, 10);
+///     assert_eq!(AccessorCollisions::count(env)?, 11);
+///     Ok(())
+/// }
+/// ```
+/// </test:accessor_collisions>
+#[test]
+fn test_accessor_collisions_runtime() {
+    let out_dir = setup_test_output("accessor_collisions_compile");
+    let class_files = javac::Build::new()
+        .file("tests/java/AccessorCollisions.java")
+        .output_dir(&out_dir)
+        .compile();
+    let bindings = Builder::new()
+        .input_class(&class_files[0])
+        .generate()
+        .unwrap()
+        .to_string();
+    assert!(!bindings.contains("set_count"));
+
+    let test_code = extract_test_code(include_str!("runtime_tests.rs"), "accessor_collisions");
+    let project_dir = create_test_project("accessor_collisions", &bindings, &test_code, &out_dir);
+    run_test_project(&project_dir);
+}
+
 /// Tests the following rustdoc code, copied into a standalone crate with
 /// generated test class bindings.
 ///
