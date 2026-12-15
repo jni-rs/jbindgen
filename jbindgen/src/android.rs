@@ -289,7 +289,7 @@ fn parse_jar_classes(jar_path: &Path, patterns: &[String]) -> Result<HashMap<Str
 
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
-        let name = file.name().to_string();
+        let name = file.name()?.into_owned();
 
         if !name.ends_with(".class") {
             continue;

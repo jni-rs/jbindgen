@@ -24,8 +24,8 @@ ureq = "2"
 [dev-dependencies]
 javac.workspace = true
 serial_test = "3"
-adb_client = "3.1"
-android-emulator = "0.2"
+adb_client = "4.0.1"
+android-emulator = "0.2.1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 test-log = { version = "0.2", features = ["trace"] }
 

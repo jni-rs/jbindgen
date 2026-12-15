@@ -139,7 +139,12 @@ fn load_classes_from_jar(
             jni::errors::Error::ParseFailed(format!("Failed to read JAR entry: {}", e))
         })?;
 
-        let name = file.name().to_string();
+        let name = file
+            .name()
+            .map_err(|e| {
+                jni::errors::Error::ParseFailed(format!("Failed to read JAR entry name: {e}"))
+            })?
+            .into_owned();
 
         // Only load .class files, skip META-INF and other resources
         if name.ends_with(".class") && !name.starts_with("META-INF/") {

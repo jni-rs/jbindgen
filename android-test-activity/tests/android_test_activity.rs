@@ -363,7 +363,7 @@ fn install_apk(apk_path: &PathBuf, device_serial: &str) -> Result<(), String> {
     );
 
     let mut server = adb_server();
-    let mut device = server
+    let device = server
         .get_device_by_name(device_serial)
         .map_err(|e| format!("Failed to get device {}: {}", device_serial, e))?;
 
@@ -380,14 +380,14 @@ fn launch_test_activity(device_serial: &str) -> Result<(), String> {
     println!("Launching TestActivity on device {}...", device_serial);
 
     let mut server = adb_server();
-    let mut device = server
+    let device = server
         .get_device_by_name(device_serial)
         .map_err(|e| format!("Failed to get device {}: {}", device_serial, e))?;
 
     let mut output = Vec::new();
     let cmd = "am start -n io.github.jni_rs.jbindgen.testactivity/.TestActivity";
     device
-        .shell_command(&cmd, Some(&mut output), None)
+        .shell_command(cmd, Some(&mut output), None)
         .map_err(|e| format!("Failed to launch activity: {}", e))?;
 
     let result = String::from_utf8_lossy(&output);
@@ -403,13 +403,13 @@ fn launch_test_activity(device_serial: &str) -> Result<(), String> {
 /// Get current Unix epoch time from the device
 fn get_device_epoch_time(device_serial: &str) -> Result<u64, String> {
     let mut server = adb_server();
-    let mut device = server
+    let device = server
         .get_device_by_name(device_serial)
         .map_err(|e| format!("Failed to get device {}: {}", device_serial, e))?;
 
     let mut output = Vec::new();
     device
-        .shell_command(&"date +%s", Some(&mut output), None)
+        .shell_command("date +%s", Some(&mut output), None)
         .map_err(|e| format!("Failed to get device time: {}", e))?;
 
     let time_str = String::from_utf8_lossy(&output);
@@ -422,7 +422,7 @@ fn get_device_epoch_time(device_serial: &str) -> Result<u64, String> {
 /// Stream logcat from device and monitor for test logs
 fn stream_logcat(device_serial: &str, start_epoch: u64) -> Result<Vec<String>, String> {
     let mut server = adb_server();
-    let mut device = server
+    let device = server
         .get_device_by_name(device_serial)
         .map_err(|e| format!("Failed to get device {}: {}", device_serial, e))?;
 

@@ -242,7 +242,8 @@ enum Command {
 }
 
 fn main() {
-    pretty_env_logger::formatted_timed_builder()
+    env_logger::Builder::new()
+        .format_timestamp_millis()
         .filter_module("jbindgen", log::LevelFilter::Info)
         .parse_default_env()
         .init();

@@ -3,16 +3,17 @@ resolver = "3"
 members = ["jbindgen", "annotations", "android-test-activity"]
 
 [workspace.package]
-rust-version = "1.85"
+rust-version = "1.90"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jni-rs/jbindgen"
 
 [workspace.dependencies]
 jni = { version = "0.22.5", features = ["invocation"] }
-jni-sys = "0.4.1"
 javac = "0.1.1"
 
 cafebabe = "0.9"
+# JAR entries are either stored or deflated.
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 log = "0.4"
 thiserror = "2"
