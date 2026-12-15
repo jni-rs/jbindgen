@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Java fields and methods named after Rust keywords now generate valid
+  bindings such as `r#type`, `r#move` and `r#match`. Keywords that cannot
+  be raw identifiers get a trailing underscore, as in `self_`
+  ([#8](https://github.com/jni-rs/jbindgen/pull/8)).
+
 ## [0.1.0] - 2026-04-05
 
 Initial release of jbindgen

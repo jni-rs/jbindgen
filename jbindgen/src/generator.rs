@@ -538,6 +538,8 @@ pub fn generate_with_type_map(
                     &ctor_names[idx]
                 };
 
+                let ctor_name = escape_member_name(ctor_name);
+
                 let sig = generate_method_signature_with_deps(
                     ctor,
                     type_map,
@@ -554,7 +556,7 @@ pub fn generate_with_type_map(
                 }
 
                 // Add #[allow(non_snake_case)] if the name is not snake_case
-                if !is_snake_case(ctor_name) {
+                if !is_snake_case(&ctor_name) {
                     body_buffer.push_str("        #[allow(non_snake_case)]\n");
                 }
 
@@ -601,10 +603,10 @@ pub fn generate_with_type_map(
                     };
 
                 // Check for name collisions and resolve them
-                let (final_rust_name, had_collision, conflicting_java_name) =
-                    resolve_name_collision(rust_name.clone(), &field.name, &mut field_names);
+                let (final_rust_name, conflicting_java_name) =
+                    resolve_member_name(&rust_name, &field.name, &mut field_names);
 
-                if had_collision {
+                if let Some(conflicting_java_name) = conflicting_java_name {
                     log::warn!(
                         "Field name collision detected in class '{}':\n  \
                          Java field '{}' maps to Rust name '{}' which conflicts with field '{}'.\n  \
@@ -616,18 +618,16 @@ pub fn generate_with_type_map(
                         class_info.class_name,
                         field.name,
                         rust_name,
-                        conflicting_java_name.unwrap_or_default(),
+                        conflicting_java_name,
                         final_rust_name,
                         dex_sig,
                         dex_sig,
                         dex_sig,
                         dex_sig
                     );
-                    rust_name = final_rust_name;
-                    is_reversible = false; // Collisions are never reversible
-                } else {
-                    rust_name = final_rust_name;
                 }
+                is_reversible &= rust_name == final_rust_name;
+                rust_name = final_rust_name;
 
                 let rust_type =
                     resolve_type_with_deps(&field.type_info, type_map, &mut used_types)?;
@@ -650,15 +650,26 @@ pub fn generate_with_type_map(
                 let use_props = needs_explicit_name || field.is_final;
 
                 if use_props {
-                    // Use property syntax when name isn't reversible or field is final
-                    body_buffer.push_str(&format!("        {}{} {{\n", modifier, rust_name));
+                    // jni-macros 0.22.5 constructs a default setter even for final
+                    // fields. Give it a plain identifier to avoid `set_r#type`.
+                    let raw_name = rust_name.strip_prefix("r#");
+                    let field_id = raw_name.map(|name| {
+                        resolve_member_name(&format!("__{name}"), &field.name, &mut field_names).0
+                    });
+                    let field_id = field_id.as_deref().unwrap_or(&rust_name);
+                    body_buffer.push_str(&format!("        {}{} {{\n", modifier, field_id));
                     if needs_explicit_name {
                         body_buffer.push_str(&format!("            name = \"{}\",\n", field.name));
                     }
                     body_buffer.push_str(&format!("            sig = {},\n", rust_type));
-                    // By explicitly specifying the getter name, we avoid generating a setter for final fields
-                    if field.is_final {
+                    // Specifying only a getter suppresses the setter for final fields.
+                    if field.is_final || raw_name.is_some() {
                         body_buffer.push_str(&format!("            get = {},\n", rust_name));
+                    }
+                    if !field.is_final
+                        && let Some(name) = raw_name
+                    {
+                        body_buffer.push_str(&format!("            set = set_{name},\n"));
                     }
 
                     body_buffer.push_str("        },\n");
@@ -757,10 +768,10 @@ pub fn generate_with_type_map(
                     };
 
                 // Check for name collisions across different Java method names
-                let (final_rust_name, had_collision, conflicting_java_name) =
-                    resolve_name_collision(rust_name.clone(), java_name, &mut all_method_names);
+                let (final_rust_name, conflicting_java_name) =
+                    resolve_member_name(&rust_name, java_name, &mut all_method_names);
 
-                if had_collision {
+                if let Some(conflicting_java_name) = conflicting_java_name {
                     log::warn!(
                         "Method name collision detected in class '{}':\n  \
                          Java method '{}' maps to Rust name '{}' which conflicts with method '{}'.\n  \
@@ -772,18 +783,16 @@ pub fn generate_with_type_map(
                         class_info.class_name,
                         java_name,
                         rust_name,
-                        conflicting_java_name.unwrap_or_default(),
+                        conflicting_java_name,
                         final_rust_name,
                         dex_sig,
                         dex_sig,
                         dex_sig,
                         dex_sig
                     );
-                    rust_name = final_rust_name;
-                    is_reversible = false; // Collisions are never reversible
-                } else {
-                    rust_name = final_rust_name;
                 }
+                is_reversible &= rust_name == final_rust_name;
+                rust_name = final_rust_name;
 
                 if is_reversible {
                     // Use shorthand syntax when name is reversible
@@ -888,14 +897,10 @@ pub fn generate_with_type_map(
                         };
 
                     // Check for name collisions across different Java method names
-                    let (final_rust_name, had_collision, conflicting_java_name) =
-                        resolve_name_collision(
-                            rust_name.clone(),
-                            java_name,
-                            &mut all_native_method_names,
-                        );
+                    let (final_rust_name, conflicting_java_name) =
+                        resolve_member_name(&rust_name, java_name, &mut all_native_method_names);
 
-                    if had_collision {
+                    if let Some(conflicting_java_name) = conflicting_java_name {
                         log::warn!(
                             "Native method name collision detected in class '{}':\n  \
                              Java method '{}' maps to Rust name '{}' which conflicts with method '{}'.\n  \
@@ -907,18 +912,16 @@ pub fn generate_with_type_map(
                             class_info.class_name,
                             java_name,
                             rust_name,
-                            conflicting_java_name.unwrap_or_default(),
+                            conflicting_java_name,
                             final_rust_name,
                             dex_sig,
                             dex_sig,
                             dex_sig,
                             dex_sig
                         );
-                        rust_name = final_rust_name;
-                        is_reversible = false; // Collisions are never reversible
-                    } else {
-                        rust_name = final_rust_name;
                     }
+                    is_reversible &= rust_name == final_rust_name;
+                    rust_name = final_rust_name;
 
                     if is_reversible {
                         // Use shorthand syntax when name is reversible
@@ -1197,45 +1200,36 @@ fn group_methods_by_name(methods: &[MethodInfo]) -> Vec<(&str, Vec<&MethodInfo>)
     result
 }
 
-/// Detect and resolve Rust name collisions by appending underscores
-///
-/// Returns (final_name, had_collision, java_name_for_warning)
-/// where had_collision indicates if a collision was detected and resolved
-fn resolve_name_collision(
-    rust_name: String,
+/// Escape the complete Rust name, after overload suffixes and overrides.
+fn escape_member_name(name: &str) -> String {
+    match name {
+        // Rust does not allow raw identifiers for these path keywords.
+        "self" | "Self" | "super" | "crate" => format!("{name}_"),
+        _ if RUST_KEYWORDS.contains(name) => format!("r#{name}"),
+        _ => name.to_owned(),
+    }
+}
+
+/// Return a unique Rust member name and the conflicting Java name, if any.
+fn resolve_member_name(
+    rust_name: &str,
     java_name: &str,
     used_names: &mut HashSet<(String, String)>,
-) -> (String, bool, Option<String>) {
-    let mut candidate = rust_name.clone();
-    let mut had_collision = false;
+) -> (String, Option<String>) {
+    let mut candidate = escape_member_name(rust_name);
     let mut conflicting_java_name = None;
 
-    // Check if this rust_name is already used by a different Java name
-    loop {
-        // Find if there's an existing entry with this rust name
-        let existing = used_names.iter().find(|(rust, _java)| rust == &candidate);
-
-        if let Some((_existing_rust, existing_java)) = existing {
-            // If the Java names are different, we have a collision
-            if existing_java != java_name {
-                had_collision = true;
-                if conflicting_java_name.is_none() {
-                    conflicting_java_name = Some(existing_java.clone());
-                }
-                // Append underscore and try again
-                candidate.push('_');
-            } else {
-                // Same Java name - this is the same entry, no collision
-                break;
-            }
-        } else {
-            // No existing entry with this rust name - we're good
+    while let Some((_, existing_java)) = used_names.iter().find(|(rust, _)| rust == &candidate) {
+        if existing_java == java_name {
             break;
         }
+        conflicting_java_name.get_or_insert_with(|| existing_java.clone());
+        // Appending an underscore turns a keyword into an ordinary identifier.
+        candidate = format!("{}_", candidate.trim_start_matches("r#"));
     }
 
     used_names.insert((candidate.clone(), java_name.to_string()));
-    (candidate, had_collision, conflicting_java_name)
+    (candidate, conflicting_java_name)
 }
 
 /// Convert a Java type name to a snake_case suffix for method naming
@@ -1407,6 +1401,7 @@ static RUST_KEYWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe",
         "use", "where", "while", "async", "await", "dyn", "abstract", "become", "box", "do",
         "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try",
+        "gen",
     ])
 });
 
@@ -1420,7 +1415,9 @@ fn sanitize_rust_keyword(name: &str) -> String {
 }
 
 fn is_snake_case(name: &str) -> bool {
-    name.chars().all(|c| c.is_lowercase() || c == '_')
+    name.trim_start_matches("r#")
+        .chars()
+        .all(|c| c.is_lowercase() || c == '_')
 }
 
 /// Generate the method signature string for bind_java_type! macro, tracking type dependencies

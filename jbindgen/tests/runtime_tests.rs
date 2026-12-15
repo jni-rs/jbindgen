@@ -269,6 +269,58 @@ fn test_simple_class_runtime() {
     run_test_project(&project_dir);
 }
 
+/// Check that Rust keyword escaping preserves the names used for JNI lookups
+/// and native method registration.
+///
+/// <test:rust_keywords>
+/// ```rust
+/// use super::com::example::{RustKeywords, RustKeywordsAPI, RustKeywordsNativeInterface};
+///
+/// impl RustKeywordsNativeInterface for RustKeywordsAPI {
+///     type Error = jni::errors::Error;
+///
+///     fn r#async<'local>(_: &mut Env<'local>, _: RustKeywords<'local>) -> Result<i32, Self::Error> {
+///         Ok(7)
+///     }
+/// }
+///
+/// fn test_impl(env: &mut Env) -> jni::errors::Result<()> {
+///     let obj = RustKeywords::r#try(env)?;
+///     assert_eq!(RustKeywords::r#move(env)?, 42);
+///     obj.set_type(env, 23)?;
+///     assert_eq!(obj.r#type(env)?, 23);
+///     assert!(obj.r#match(env, 23)?);
+///     assert_eq!(obj.self_(env)?, 23);
+///     assert_eq!(obj.r#gen(env)?, 24);
+///     assert_eq!(obj.gen_int(env, 2)?, 25);
+///     assert_eq!(obj.r#async(env)?, 7);
+///     Ok(())
+/// }
+/// ```
+/// </test:rust_keywords>
+#[test]
+fn test_rust_keywords_runtime() {
+    let out_dir = setup_test_output("rust_keywords_compile");
+    let class_files = javac::Build::new()
+        .file("tests/java/RustKeywords.java")
+        .output_dir(&out_dir)
+        .compile();
+    let bindings = Builder::new()
+        .input_class(&class_files[0])
+        .name_override("Lcom/example/RustKeywords;-><init>()V", "try")
+        .generate()
+        .unwrap()
+        .to_string();
+    // The runtime test crate uses edition 2021, where `gen` is still legal.
+    assert!(bindings.contains("fn r#gen {"));
+    assert!(bindings.contains("fn gen_int {"));
+    assert!(!bindings.contains("set_move"));
+
+    let test_code = extract_test_code(include_str!("runtime_tests.rs"), "rust_keywords");
+    let project_dir = create_test_project("rust_keywords_runtime", &bindings, &test_code, &out_dir);
+    run_test_project(&project_dir);
+}
+
 /// Tests the following rustdoc code, copied into a standalone crate with
 /// generated test class bindings.
 ///
