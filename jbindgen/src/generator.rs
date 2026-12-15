@@ -138,31 +138,62 @@ fn builtin_jni_types() -> &'static [BuiltinType] {
     ]
 }
 
-/// Derive a Rust type name from a Java class simple name, applying transformations
-/// to handle inner classes and applying optional prefix.
-///
-/// - Strips '$' characters used for inner classes (e.g., "ColorSpace$Rgb" -> "ColorSpaceRgb")
-/// - Applies optional name prefix
-fn derive_rust_type_name(
-    class_name: &str,
-    rust_type_override: Option<&str>,
-    name_prefix: Option<&str>,
-) -> String {
-    // Extract the class portion from class_name (strip package)
-    // For "android/os/Build$Partition" -> "Build$Partition"
-    let class_part = class_name.split('/').next_back().unwrap_or(class_name);
-
-    let base_name = rust_type_override.unwrap_or(class_part);
-
-    // Strip '$' characters used for inner classes (e.g., "Build$Partition" -> "BuildPartition")
-    let base_name_cleaned = base_name.replace('$', "");
-
-    // Apply name prefix if specified
-    if let Some(prefix) = name_prefix {
-        format!("{}{}", prefix, base_name_cleaned)
-    } else {
-        base_name_cleaned
+/// Rust path components must be usable both as identifiers and as parts of
+/// names constructed by bind_java_type!, which cannot contain an `r#` prefix.
+fn rust_path_ident(name: &str) -> String {
+    let mut ident = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if !unicode_ident::is_xid_continue(ch) {
+            ident.push_str(&format!("_u{:x}_", ch as u32));
+            continue;
+        }
+        if ident.is_empty() && ch != '_' && !unicode_ident::is_xid_start(ch) {
+            ident.push('_');
+        }
+        ident.push(ch);
     }
+    if ident.is_empty() || ident == "_" {
+        return "__".into();
+    }
+    if RUST_KEYWORDS.contains(ident.as_str()) {
+        ident.push('_');
+    }
+    ident
+}
+
+fn rust_module_path(class: &ClassInfo) -> Vec<String> {
+    class.package.iter().map(|s| rust_path_ident(s)).collect()
+}
+
+fn derive_rust_type_name(class: &ClassInfo, options: &BindgenOptions) -> String {
+    let name = options
+        .rust_type_name
+        .as_deref()
+        .or(class.rust_name_override.as_deref())
+        .unwrap_or_else(|| class.class_name.rsplit('/').next().unwrap());
+    // Flatten inner classes before checking the complete, prefixed name.
+    let prefix = options.name_prefix.as_deref().unwrap_or_default();
+    let mut ident = rust_path_ident(&format!("{prefix}{}", name.replace('$', "")));
+    // A generated tuple struct would shadow the jni import or prevent
+    // bind_java_type! and jni_init from binding these locals. Even `class`
+    // is a legal binary name, though javac reserves it in source.
+    if matches!(
+        ident.as_str(),
+        "jni"
+            | "class"
+            | "api"
+            | "env"
+            | "loader"
+            | "loader_context"
+            | "obj"
+            | "raw"
+            | "field_id"
+            | "method_id"
+            | "val"
+    ) {
+        ident.push('_');
+    }
+    ident
 }
 
 /// Options for binding generation
@@ -208,10 +239,12 @@ impl Default for BindgenOptions {
 }
 
 /// Type mapping from Java class names to Rust type names
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TypeMap {
     /// Maps Java fully-qualified class name (e.g., "android.os.Bundle") to Rust type name
     map: HashMap<String, String>,
+    /// Local declaration names, independent of mappings supplied by the caller.
+    binding_names: HashMap<String, String>,
 }
 
 impl TypeMap {
@@ -220,37 +253,38 @@ impl TypeMap {
         classes: impl IntoIterator<Item = &'a ClassInfo>,
         options: &BindgenOptions,
     ) -> Self {
-        let mut map = HashMap::new();
+        let mut types = Self::new();
+        let mut classes: Vec<_> = classes
+            .into_iter()
+            .map(|class| (class, derive_rust_type_name(class, options)))
+            .collect();
 
-        for class_info in classes {
-            // Build the Java type name using class_name which has the full binary name with $ for inner classes
-            let java_type = if class_info.package.is_empty() {
-                format!(".{}", class_info.class_name.replace('/', "."))
-            } else {
-                class_info.class_name.replace('/', ".")
-            };
-
-            // Get the simple Rust type name
-            let rust_name = derive_rust_type_name(
-                &class_info.class_name,
-                options.rust_type_name.as_deref(),
-                options.name_prefix.as_deref(),
-            );
-
-            // Build fully-qualified Rust path
-            // e.g., "crate::bindings::sdk::com::example::MyClass"
-            let mut rust_path = options.root_path.clone();
-            for segment in &class_info.package {
-                rust_path.push_str("::");
-                rust_path.push_str(segment);
+        // Reserve unchanged names first. For example, Java types `match` and
+        // `match_` should remain distinct regardless of JAR entry order.
+        classes.sort_by_key(|(class, name)| {
+            let original = class.class_name.rsplit('/').next().unwrap();
+            (original != name, &class.class_name)
+        });
+        let mut used = HashSet::new();
+        for (class, mut name) in classes {
+            let mut path = options.root_path.clone();
+            for segment in rust_module_path(class) {
+                path.push_str("::");
+                path.push_str(&segment);
             }
-            rust_path.push_str("::");
-            rust_path.push_str(&rust_name);
-
-            map.insert(java_type, rust_path);
+            path.push_str("::");
+            path.push_str(&name);
+            while used.contains(&path) || used.contains(&format!("{path}API")) {
+                path.push('_');
+                name.push('_');
+            }
+            used.insert(path.clone());
+            used.insert(format!("{path}API"));
+            types.binding_names.insert(class.class_name.clone(), name);
+            types.map.insert(java_type_name(class), path);
         }
 
-        TypeMap { map }
+        types
     }
 
     /// Add extra type mappings (Java type -> Rust type)
@@ -292,9 +326,7 @@ impl TypeMap {
 
     /// Create a new empty TypeMap
     pub fn new() -> Self {
-        TypeMap {
-            map: HashMap::new(),
-        }
+        Self::default()
     }
 
     /// Insert a single type mapping
@@ -315,9 +347,12 @@ impl TypeMap {
     }
 }
 
-impl Default for TypeMap {
-    fn default() -> Self {
-        Self::new()
+fn java_type_name(class: &ClassInfo) -> String {
+    let dotted = class.class_name.replace('/', ".");
+    if class.package.is_empty() {
+        format!(".{dotted}")
+    } else {
+        dotted
     }
 }
 
@@ -439,33 +474,14 @@ pub fn generate_with_type_map(
     let mut used_primitive_types = HashSet::new();
 
     // Extract package name and module path from class_info
-    let module_path = class_info.package.clone();
-    let package = module_path.join(".");
+    let module_path = rust_module_path(class_info);
+    let package = class_info.package.join(".");
 
     // Collect use statements - always need bind_java_type
     let use_statements = vec!["use jni::bind_java_type;".to_string()];
 
-    // Determine the Rust type name
-    // Priority: options.rust_type_name > class_info.rust_name_override > derived name
-    let rust_type_override = options
-        .rust_type_name
-        .as_deref()
-        .or(class_info.rust_name_override.as_deref());
-
-    let rust_name = derive_rust_type_name(
-        &class_info.class_name,
-        rust_type_override,
-        options.name_prefix.as_deref(),
-    );
-
-    // Use class_name which has the full binary name with $ for inner classes
-    // Just convert / to . for the Java type name
-    let java_type = if class_info.package.is_empty() {
-        // Default package - add leading dot
-        format!(".{}", class_info.class_name.replace('/', "."))
-    } else {
-        class_info.class_name.replace('/', ".")
-    };
+    let rust_name = type_map.binding_names[&class_info.class_name].clone();
+    let java_type = java_type_name(class_info);
 
     // Buffer for type header and documentation
     let mut header_buffer = String::new();
@@ -481,7 +497,7 @@ pub fn generate_with_type_map(
 
     let class_key = format!("L{};", class_info.class_name.replace('.', "/"));
     write_requirements(&mut header_buffer, options, &class_key, "    ");
-    header_buffer.push_str(&format!("    {}{} => \"{}\",\n", vis, rust_name, java_type));
+    header_buffer.push_str(&format!("    {}{} => {:?},\n", vis, rust_name, java_type));
 
     // Field accessors share the wrapper's inherent methods with constructors,
     // Java methods and the helpers generated by bind_java_type!.
@@ -905,7 +921,7 @@ pub fn generate_with_type_map(
                 filtered_mappings.sort_by_key(|(java, _)| java.as_str());
 
                 for (java_type, rust_type) in filtered_mappings {
-                    output.push_str(&format!("        {} => \"{}\",\n", rust_type, java_type));
+                    output.push_str(&format!("        {} => {:?},\n", rust_type, java_type));
                 }
             }
         }
@@ -1475,7 +1491,7 @@ static RUST_KEYWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     ])
 });
 
-/// Sanitize parameter names that are Rust keywords by appending an underscore
+/// Sanitize Rust keywords by appending an underscore
 fn sanitize_rust_keyword(name: &str) -> String {
     if RUST_KEYWORDS.contains(name) {
         format!("{}_", name)
@@ -1719,7 +1735,7 @@ fn resolve_type_with_deps(
         jni_type
     } else {
         // Fall back to using the qualified Java type as a string literal - no need to track
-        format!("\"{}\"", type_info.name)
+        format!("{:?}", type_info.name)
     };
 
     // Add array brackets if needed
@@ -1999,9 +2015,7 @@ mod tests {
             is_public: true,
         };
 
-        let type_map = TypeMap {
-            map: std::collections::HashMap::new(),
-        };
+        let type_map = TypeMap::new();
 
         let sig = generate_method_signature(&method, &type_map).unwrap();
 

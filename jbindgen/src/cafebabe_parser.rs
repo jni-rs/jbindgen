@@ -4,7 +4,7 @@ use crate::error::{Error, Result};
 use crate::parser_types::{
     ArgInfo, ClassInfo, FieldInfo, InstanceOfInfo, MethodInfo, MethodSignature, TypeInfo,
 };
-use cafebabe::{ClassFile, FieldAccessFlags, MethodAccessFlags};
+use cafebabe::{ClassAccessFlags, ClassFile, FieldAccessFlags, MethodAccessFlags};
 
 /// Parse a JNI type descriptor into TypeInfo
 fn parse_type_descriptor(descriptor: &str) -> Result<TypeInfo> {
@@ -147,14 +147,20 @@ fn parse_method_descriptor(descriptor: &str) -> Result<(Vec<ArgInfo>, TypeInfo)>
     Ok((arguments, return_type))
 }
 
-/// Parse a cafebabe ClassFile into our intermediate representation
-pub fn parse_class(class: &ClassFile) -> Result<ClassInfo> {
+/// Parse a class, skipping package and module descriptors. Use the binary
+/// name so this works for raw bytes and files stored under a different name.
+pub fn parse_class(class: &ClassFile) -> Result<Option<ClassInfo>> {
     // Get the class name from the constant pool (convert to String)
     let class_name_str = class.this_class.to_string();
 
     // Split into package and simple name
     let parts: Vec<&str> = class_name_str.split('/').collect();
     let simple_name = parts.last().unwrap_or(&"").to_string();
+    if class.access_flags.contains(ClassAccessFlags::MODULE)
+        || matches!(simple_name.as_str(), "package-info" | "module-info")
+    {
+        return Ok(None);
+    }
     let package = parts[..parts.len().saturating_sub(1)]
         .iter()
         .map(|s| s.to_string())
@@ -256,7 +262,7 @@ pub fn parse_class(class: &ClassFile) -> Result<ClassInfo> {
         });
     }
 
-    Ok(ClassInfo {
+    Ok(Some(ClassInfo {
         class_name: class_name_str,
         package,
         simple_name,
@@ -267,5 +273,5 @@ pub fn parse_class(class: &ClassFile) -> Result<ClassInfo> {
         fields,
         native_methods,
         instance_of,
-    })
+    }))
 }

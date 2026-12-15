@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand};
 use jbindgen::Builder;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 
 /// Generate Rust bindings from Java class files, JAR archives, or Android SDK
@@ -85,7 +85,7 @@ enum Command {
 
     /// Generate bindings from Java source files
     Java {
-        /// Path(s) to .java source file(s) or directory(ies) containing source files
+        /// Paths to .java source files, source JARs or directories containing source files
         #[arg(value_name = "INPUT", required = true)]
         inputs: Vec<PathBuf>,
 
@@ -370,6 +370,14 @@ fn main() {
     }
 }
 
+// Path::extension treats a leading dot as part of the stem. A source file
+// named just `.java` can still contain valid package-private declarations.
+fn input_extension(path: &Path) -> Option<&str> {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .or_else(|| path.file_name()?.to_str()?.strip_prefix('.'))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_classfile(
     root_path: String,
@@ -393,7 +401,7 @@ fn handle_classfile(
         process::exit(1);
     }
 
-    let extension = input.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let extension = input_extension(&input).unwrap_or_default();
 
     match extension {
         "class" => {
@@ -451,6 +459,11 @@ fn handle_classfile(
                     process::exit(1);
                 }
             };
+
+            if bindings.is_empty() {
+                // Package and module descriptors do not declare a bindable class.
+                return;
+            }
 
             // Write type map if requested
             if let Some(ref type_map_path) = output_type_map {
@@ -610,10 +623,9 @@ fn handle_java(
         }
 
         if input.is_file() {
-            // Check it's a .java file
-            if input.extension().and_then(|s| s.to_str()) != Some("java") {
+            if !matches!(input_extension(input), Some("java" | "jar")) {
                 eprintln!(
-                    "Error: Input file must be a .java file: {}",
+                    "Error: Expected a .java file or source JAR: {}",
                     input.display()
                 );
                 process::exit(1);
@@ -623,7 +635,7 @@ fn handle_java(
             source_paths.push(input.clone());
         } else {
             eprintln!(
-                "Error: Input must be a .java file or directory: {}",
+                "Error: Expected a .java file, source JAR or directory: {}",
                 input.display()
             );
             process::exit(1);

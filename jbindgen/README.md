@@ -18,6 +18,8 @@ the `jni` crate.
   - Supports extracting Javadoc comments for documentation
 - Parse `.class` files and `.jar` files containing compiled bytecode
   - Uses the `cafebabe` crate for parsing Java class files
+  - Skips `package-info.class` and `module-info.class`, which describe packages
+    and modules
 - Android SDK bindings support
   - Parses both `android.jar` (bytecode) and `android-stubs-src.jar` (source stubs) to get complete
     public API surface
@@ -25,6 +27,10 @@ the `jni` crate.
     Android APIs can lead to runtime crashes and Play Store rejections)
 - Generates `jni::bind_java_type!` based JNI bindings
   - Supports constructors, methods, native methods and fields
+  - Uses declared Java names independently of filenames. A file called
+    `class.java` can contain a package-private class with a different name.
+    Rust keywords in package and type names get a trailing underscore, so
+    `example.type.match` becomes `example::type_::match_` in Rust.
   - Supports calling and/or implementing native methods (generates safe trait for implementation of
     native methods)
   - Supports casting to superclasses and interfaces

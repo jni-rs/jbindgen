@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Field getters and setters that conflict with other generated methods now
   gain trailing underscores until their names are unique. The generator
   warns when it renames an accessor ([#9](https://github.com/jni-rs/jbindgen/pull/9)).
+- Skip `package-info.class` and `module-info.class` when generating bindings.
+  Escape Rust keywords in class and package names and handle special characters
+  in source JAR paths. ([#10](https://github.com/jni-rs/jbindgen/pull/10))
 
 ## [0.1.0] - 2026-04-05
 
