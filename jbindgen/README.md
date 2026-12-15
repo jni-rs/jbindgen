@@ -32,6 +32,9 @@ the `jni` crate.
   - Fields that are `final` in Java are generated as read-only in Rust
   - Uses raw identifiers for Rust keywords in member names (e.g. `r#match`, `r#type`).
     Keywords that cannot be raw identifiers get a trailing underscore (e.g. `self_`).
+  - Keeps method names and appends underscores to conflicting field accessors.
+    For example, if a class has both a field `foo` and a method `setFoo`, the
+    field setter becomes `set_foo_` and the method remains `set_foo`.
   - Automatically gives overloaded methods unique Rust names by appending arity and parameter-type
     suffixes
   - Warns about non-overloaded methods that clash (e.g. `toUri` vs `toURI` both want to map to

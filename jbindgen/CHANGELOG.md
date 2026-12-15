@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bindings such as `r#type`, `r#move` and `r#match`. Keywords that cannot
   be raw identifiers get a trailing underscore, as in `self_`
   ([#8](https://github.com/jni-rs/jbindgen/pull/8)).
+- Field getters and setters that conflict with other generated methods now
+  gain trailing underscores until their names are unique. The generator
+  warns when it renames an accessor ([#9](https://github.com/jni-rs/jbindgen/pull/9)).
 
 ## [0.1.0] - 2026-04-05
 

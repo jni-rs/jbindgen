@@ -215,6 +215,63 @@ fn test_field_generation() {
 }
 
 #[test]
+fn test_accessor_collision_warnings() {
+    let out_dir = setup_test_output("accessor_warnings");
+    let class_file = compile_java_file("tests/java/AccessorCollisions.java", &out_dir);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_jbindgen"))
+        .arg("classfile")
+        .arg(class_file)
+        .env("RUST_LOG", "jbindgen=warn")
+        .output()
+        .unwrap();
+    let warnings = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{warnings}");
+    assert!(
+        warnings.contains(
+            "getter for Java field 'com.example.AccessorCollisions.value' from 'value' to 'value_'"
+        ),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains(
+            "setter for Java field 'com.example.AccessorCollisions.__offset' \
+             from '__set_offset' to '__set_offset_'"
+        ),
+        "{warnings}"
+    );
+    assert!(warnings.contains("--name 'Lcom/example/AccessorCollisions;->__offset:I=your_name'"));
+}
+
+#[test]
+fn test_accessor_names_after_overrides_and_skips() {
+    let out_dir = setup_test_output("accessor_overrides");
+    let class_file = compile_java_file("tests/java/WithFields.java", &out_dir);
+    let bindings = Builder::new()
+        .input_class(class_file)
+        .name_override("Lcom/example/WithFields;-><init>()V", "static_field")
+        .name_override(
+            "Lcom/example/WithFields;->getPublicField()I",
+            "set_static_field",
+        )
+        .name_override(
+            "Lcom/example/WithFields;->protectedField:D",
+            "static_field_",
+        )
+        .skip_signature("Lcom/example/WithFields;->setPublicField(I)V")
+        .generate()
+        .unwrap()
+        .to_string();
+
+    // The constructor and method take the defaults. The later field already
+    // uses both single-underscore names, so leave its accessors alone.
+    assert!(bindings.contains("get = static_field__,"));
+    assert!(bindings.contains("set = set_static_field__,"));
+    assert!(bindings.contains("static_field_ {"));
+    // Skipped methods don't reserve names or force explicit accessors.
+    assert!(bindings.contains("public_field: jint,"));
+}
+
+#[test]
 fn test_native_method_generation() {
     let out_dir = setup_test_output("with_native");
     let class_file = compile_java_file("tests/java/WithNative.java", &out_dir);
