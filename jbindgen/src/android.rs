@@ -479,6 +479,9 @@ fn intersect_classes(
         }
     }
 
+    // HashMap iteration order varies between runs.
+    result.sort_by(|a, b| a.class_name.cmp(&b.class_name));
+
     Ok(result)
 }
 
