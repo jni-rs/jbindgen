@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Android SDK bindings are generated in class name order, so repeated runs
+  with the same input produce identical output.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
